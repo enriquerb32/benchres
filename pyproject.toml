@@ -1,0 +1,91 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "benchres"
+version = "2.3.0"
+description = "Which differences can a small ML benchmark with grouped test cases resolve? CR2 cluster-robust intervals, seed variance and minimum detectable differences for paired AUC and Brier comparisons"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Enrique Real", email = "enriquerb32@gmail.com" }]
+keywords = [
+    "benchmarking",
+    "model-evaluation",
+    "auc",
+    "cluster-robust",
+    "statistical-power",
+    "minimum-detectable-difference",
+    "reproducibility",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
+dependencies = ["numpy>=1.26", "scipy>=1.12"]
+
+[project.optional-dependencies]
+# scikit-learn is an independent oracle for the AUC tests only; the package does not import it
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6", "mypy>=1.10", "scikit-learn>=1.4", "build>=1.2", "twine>=6.1"]
+
+[project.urls]
+Source = "https://github.com/enriquerb32/benchres"
+Issues = "https://github.com/enriquerb32/benchres/issues"
+Paper-code = "https://github.com/enriquerb32/limits-of-resolution-qml"
+DOI = "https://doi.org/10.5281/zenodo.24451522"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+benchres = ["py.typed"]
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+
+[tool.coverage.run]
+source = ["benchres"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ['if __name__ == "__main__":']
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "NPY", "RUF", "N", "D"]
+ignore = ["D105", "D107", "D203", "D213", "D413"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "N802", "N806"]
+"src/benchres/_validation.py" = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["scipy.*"]
+ignore_missing_imports = true

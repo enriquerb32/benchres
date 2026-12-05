@@ -1,0 +1,3 @@
+graft tests
+include docs/protocol.md
+global-exclude __pycache__ *.py[cod]

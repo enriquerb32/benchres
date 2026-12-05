@@ -1,0 +1,74 @@
+# .github/workflows/publish.yml
+# Publica benchres en TestPyPI (ejecucion manual) y en PyPI (al subir una etiqueta vX.Y.Z),
+# con Trusted Publishing: no hace falta ningun token.
+name: Publish benchres
+
+on:
+  push:
+    tags: ["v*"]          # p. ej. v2.3.0 -> TestPyPI y despues PyPI
+  workflow_dispatch:      # ejecucion manual -> solo TestPyPI (ensayo)
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Check that the tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: ls "dist/benchres-${GITHUB_REF_NAME#v}.tar.gz"
+      - name: Smoke test of the built wheel, outside the source tree
+        run: |
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          python -c "import benchres; from benchres.report import report; from benchres import calibrate_design"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish-testpypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/benchres
+    permissions:
+      id-token: write     # obligatorio para Trusted Publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true   # si ya ensayaste esta version, no bloquea la publicacion real
+
+  publish-pypi:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish-testpypi
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi            # configura aprobacion manual para este entorno en GitHub
+      url: https://pypi.org/p/benchres
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
