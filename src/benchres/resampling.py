@@ -354,8 +354,26 @@ def cluster_robust_brier_delta(
     if np.min(mat_a) < 0 or np.max(mat_a) > 1 or np.min(mat_b) < 0 or np.max(mat_b) > 1:
         raise ValueError("Brier inference needs probabilities in [0, 1]")
     yf = labels.astype(np.float64)
-    d = ((mat_a - yf) ** 2).mean(axis=0) - ((mat_b - yf) ** 2).mean(axis=0)
-    n = labels.size
+    return cluster_robust_loss_delta((mat_a - yf) ** 2, (mat_b - yf) ** 2, groups)
+
+
+def cluster_robust_loss_delta(loss_a: ArrayLike, loss_b: ArrayLike, clusters: ArrayLike) -> ClusterRobustResult:
+    """CR1 and CR2 (Bell-McCaffrey) inference for the difference of seed-mean losses, ``A - B``.
+
+    ``loss_a`` and ``loss_b`` hold per-case losses, one row per seed (a 1-D vector is a single run), for any metric
+    that is a mean of per-case losses: squared error (the Brier score for probabilities), log-loss, absolute error.
+    The influence values are the centred per-case loss differences divided by ``N``, so the CR2 adjustment of a mean
+    is exact. Negative ``delta``: ``A`` has the lower loss.
+    """
+    la = np.atleast_2d(np.asarray(loss_a, dtype=np.float64))
+    lb = np.atleast_2d(np.asarray(loss_b, dtype=np.float64))
+    if la.ndim != 2 or lb.ndim != 2 or la.shape[1] != lb.shape[1]:
+        raise ValueError(f"loss_a and loss_b must have the same number of cases, got {la.shape} and {lb.shape}")
+    if not (np.all(np.isfinite(la)) and np.all(np.isfinite(lb))):
+        raise ValueError("losses must be finite")
+    n = la.shape[1]
+    groups = as_clusters(clusters, n)
+    d = la.mean(axis=0) - lb.mean(axis=0)
     delta = float(d.mean())
     psi = (d - delta) / n
     return _cluster_robust(delta, psi, groups, float(np.sqrt((psi**2).sum() * n / (n - 1))))

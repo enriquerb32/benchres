@@ -10,7 +10,7 @@
 
 From the predicted probabilities of each model and training seed, the labels and the cluster of each test case, it gives:
 
-- small-sample cluster-robust (CR2) intervals, with Bell–McCaffrey degrees of freedom, for paired differences in AUC, in the AUC within strata (for example within stations) and in the Brier score;
+- small-sample cluster-robust (CR2) intervals, with Bell–McCaffrey degrees of freedom, for paired differences in AUC, in the AUC within strata (for example within stations), in the Brier score and in any other mean of per-case losses, such as log-loss (`cluster_robust_loss_delta`);
 - DeLong standard errors and $p$-values for reference (they treat cases as independent);
 - intervals that add the variance across training seeds;
 - the minimum detectable difference (MDE) of the test set, also before any model is trained;
@@ -70,7 +70,7 @@ python -m benchres.report scores.npz --clusters years --pair RF:LSTM
 
 ## Relation to the paper
 
-benchres implements the inference of *When Can a Small Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). Version 2.3.0 on PyPI is the same code as the package in the paper's repository, [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
+benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). Version 2.4.0 on PyPI is the same code as the package in the paper's repository, [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
 
 ## Development
 
