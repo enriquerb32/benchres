@@ -31,6 +31,7 @@ from benchres.calibration import (
     CalibrationRow,
     Scenario,
     calibrate_design,
+    coverage_table,
     default_scenarios,
     stratum_base_rates,
 )
@@ -78,6 +79,7 @@ __all__ = [
     "cluster_robust_delta",
     "cluster_robust_loss_delta",
     "cluster_robust_within_delta",
+    "coverage_table",
     "default_scenarios",
     "delong_components",
     "delong_covariance",

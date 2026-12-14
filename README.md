@@ -25,40 +25,44 @@ pip install benchres
 
 ## Example
 
-The input arrays, all in the same row order, saved to `scores.npz` with `np.savez`:
+For every test case, in the same row order: its label (0 or 1), its cluster (here the year), its stratum (here the station) and each model's predicted probability for every seed, saved to `scores.npz` with `np.savez`:
 
 ```python
 import numpy as np
-from benchres.report import report
+from benchres import calibrate_design, coverage_table, stratum_base_rates
+from benchres.report import report, summary
 
-z = np.load("scores.npz")    # y, years: (n,); RF, LSTM: (seeds, n)
+z = np.load("scores.npz")  # y, years, stations: (n,); RF, LSTM: (seeds, n)
+
+# 1. After evaluation: compare the saved predictions
 models = {"RF": z["RF"], "LSTM": z["LSTM"]}
-out = report(z["y"], models, z["years"], pairs=[("RF", "LSTM")])
-r = out["pairs"]["RF-LSTM"]
-lo, hi = r["ci_primary"]
-print(f"RF - LSTM {r['delta']:+.3f}  CR2 95% CI [{lo:+.3f}, {hi:+.3f}]  "
-      f"MDE {r['mde_primary']:.3f}  resolved: {r['resolved']}")
+print(summary(report(z["y"], models, z["years"], pairs=[("RF", "LSTM")])))
 
-# coverage on this test design under simulated dependence
-from benchres import calibrate_design
-print(f"{'dependence':24} {'true diff':>10} {'CR2 cov':>9} {'DeLong cov':>11}")
-for c in calibrate_design(z["years"], z["y"].mean()):
-    print(f"{c.scenario:24} {c.delta:10.2f} "
-          f"{c.coverage_cr2:9.3f} {c.coverage_delong:11.3f}")
+# 2. Possible before training: two simulated scorers on test sets
+#    with these years, stations and base rates; no model is needed
+rates = stratum_base_rates(z["y"], z["stations"])
+cov = calibrate_design(z["years"], rates, z["stations"])
+print("\n" + coverage_table(cov, cluster="year", strata="stations"))
 ```
 
-Output with the Random Forest and standalone LSTM of the paper's precipitation benchmark (533 test cases, 19 years):
+Output with the Random Forest and standalone LSTM of the paper's precipitation benchmark (533 test cases, 19 years, four stations):
 
 ```text
-RF - LSTM +0.018  CR2 95% CI [-0.001, +0.037]  MDE 0.027  resolved: False
-dependence                true diff   CR2 cov  DeLong cov
-independent                    0.00     0.962       0.960
-independent                    0.02     0.936       0.945
-shared cluster effects         0.00     0.956       0.958
-shared cluster effects         0.02     0.944       0.931
-scorer-specific effects        0.00     0.947       0.937
-scorer-specific effects        0.02     0.956       0.939
+RF-LSTM: AUC difference +0.018, CR2 95% interval [-0.001, +0.037]
+  resolved: no; smallest detectable difference (MDE): 0.027
+  with seed variance: [-0.002, +0.038]; resolved for training procedures: no
+
+Two simulated scorers on test sets like this one: share of 95%
+intervals that contain their true difference (target 0.95)
+                              true diff 0  true diff 0.02
+year effects                   CR2 DeLong      CR2 DeLong
+none                         0.961  0.958    0.946  0.938
+shift both scorers           0.954  0.940    0.953  0.956
+also favor one scorer        0.955  0.942    0.944  0.930
+differ between stations      0.959  0.936    0.950  0.929
 ```
+
+The table comes from two simulated scorers, not from the two models: its rows are kinds of year effects and its columns two true differences. Well-calibrated intervals have coverage close to 0.95; at a true difference of 0, one minus the coverage is the false-positive rate.
 
 The same report is available from the command line:
 

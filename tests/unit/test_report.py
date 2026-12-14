@@ -59,6 +59,20 @@ def test_report_structure_holm_and_shared(data: tuple) -> None:
         rp.report(y, scores, g, [("A", "B")], family=[("A", "A2")])
 
 
+def test_summary(data: tuple) -> None:
+    y, scores, g = data
+    a = rp.Assumptions(n_boot=50)
+    res = rp.report(y, scores, g, [("A", "B"), ("A", "A2")], shared=[("A", "A2")], family=[("A", "B")], assumptions=a)
+    lines = rp.summary(res).splitlines()
+    ab = res["pairs"]["A-B"]
+    lo, hi = ab["ci_primary"]
+    assert lines[0] == f"A-B: AUC difference {ab['delta']:+.3f}, CR2 95% interval [{lo:+.3f}, {hi:+.3f}]"
+    assert "after Holm" in lines[1] and lines[1].endswith(f"(MDE): {ab['mde_primary']:.3f}")
+    assert lines[2].startswith("  with seed variance: [")
+    # A - A2 shares its seeds: no seed interval and no Holm (outside the family)
+    assert lines[3].startswith("A-A2: ") and "after Holm" not in lines[4] and len(lines) == 5
+
+
 def test_seed_variance(data: tuple) -> None:
     from benchres import cluster_robust_delta, rank_auc, with_seed_variance
 

@@ -243,6 +243,31 @@ def report(
     }
 
 
+def summary(result: Mapping[str, Any]) -> str:
+    """Readable summary of :func:`report`, a few lines per pair.
+
+    For each pair: the AUC difference with its primary (CR2) interval, the verdict before and, in a declared family,
+    after Holm, the MDE, and, when it can be estimated, the CR2 interval with the seed variance added, which concerns
+    the training procedures rather than the trained models.
+    """
+    pct = f"{1 - result['assumptions']['alpha']:.0%}"
+    lines: list[str] = []
+    for key, r in result["pairs"].items():
+        lo, hi = r["ci_primary"]
+        lines.append(f"{key}: AUC difference {r['delta']:+.3f}, CR2 {pct} interval [{lo:+.3f}, {hi:+.3f}]")
+        verdict = f"  resolved: {'yes' if r['resolved'] else 'no'}"
+        if r["p_holm"] is not None:
+            verdict += f"; after Holm: {'yes' if r['resolved_after_holm'] else 'no'} (p = {r['p_holm']:.3f})"
+        lines.append(f"{verdict}; smallest detectable difference (MDE): {r['mde_primary']:.3f}")
+        if r["ci_cr2_seeds"] is not None:
+            s_lo, s_hi = r["ci_cr2_seeds"]
+            lines.append(
+                f"  with seed variance: [{s_lo:+.3f}, {s_hi:+.3f}]; "
+                f"resolved for training procedures: {'yes' if r['resolved_procedure'] else 'no'}"
+            )
+    return "\n".join(lines)
+
+
 def _pair(text: str) -> Pair:
     a, sep, b = text.partition(":")
     if not sep or not a or not b:
