@@ -109,7 +109,7 @@ class CalibrationRow:
     standard error ``mc_se`` if the nominal level holds; ``resolved_*`` the share whose interval excludes zero (a
     false-positive rate at ``delta = 0``, the power otherwise); ``wrong_sign_*`` the share that excludes zero on the
     wrong side (zero at ``delta = 0``, where no side is right). ``ratio_q05`` is the 5th percentile of the cluster/iid
-    ratio (CR1 over DeLong); with independent cases it is the trigger of the floor of protocol item 1. The last five
+    ratio (CR1 over DeLong); with independent cases it is the trigger of the DeLong-floor check. The last five
     fields concern the within-stratum AUC and the rule that needs both metrics to exclude zero with the same sign;
     they are ``None`` without strata.
     """
@@ -366,3 +366,39 @@ def calibrate_design(
         raise ValueError("a scenario with tau_stratum > 0 needs strata")
     rng = _rng(random_state)
     return [_run_cell(design, sc, auc, d, reps, level, rng) for sc in todo for d in grid]
+
+
+def coverage_table(
+    rows: Iterable[CalibrationRow], level: float = 0.95, cluster: str = "cluster", strata: str = "strata"
+) -> str:
+    """Readable table of :func:`calibrate_design`: one row per scenario, the CR2 and DeLong coverage per difference.
+
+    ``cluster`` (singular) and ``strata`` (plural) name the grouping and the strata in the labels, e.g. ``"year"`` and
+    ``"stations"``. The default scenarios are described by what their cluster effects do; others keep their names.
+    """
+    labels = {
+        "independent": "none",
+        "shared cluster effects": "shift both scorers",
+        "scorer-specific effects": "also favor one scorer",
+        "cluster x stratum effects": f"differ between {strata}",
+        "AR(1), scorer-specific": "AR(1), favor one scorer",
+        "AR(1), cluster x stratum": f"AR(1), differ between {strata}",
+    }
+    cells: dict[str, dict[float, CalibrationRow]] = {}
+    for r in rows:
+        cells.setdefault(labels.get(r.scenario, r.scenario), {})[r.delta] = r
+    deltas = sorted({d for by_delta in cells.values() for d in by_delta})
+    width = max([len(f"{cluster} effects"), *map(len, cells)]) + 2
+    out = [
+        f"Two simulated scorers on test sets like this one: share of {level:.0%}",
+        f"intervals that contain their true difference (target {level:.2f})",
+        " " * width + "".join(f"{f'true diff {d:g}':>16}" for d in deltas),
+        f"{cluster + ' effects':{width}}" + f"{'CR2':>9}{'DeLong':>7}" * len(deltas),
+    ]
+    for name, by_delta in cells.items():
+        row = "".join(
+            f"{by_delta[d].coverage_cr2:9.3f}{by_delta[d].coverage_delong:7.3f}" if d in by_delta else " " * 16
+            for d in deltas
+        )
+        out.append(f"{name:{width}}{row}")
+    return "\n".join(out)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from scipy.stats import norm
@@ -109,6 +111,23 @@ def test_strata_add_the_within_metric_and_the_joint_rule() -> None:
         assert r.resolved_both is not None and r.resolved_cr2_within is not None
         assert r.ratio_q05_within is not None and 0.4 < r.ratio_q05_within < 1.2
         assert r.resolved_both <= min(r.resolved_cr2, r.resolved_cr2_within)
+
+
+def test_coverage_table() -> None:
+    rows = calibrate_design(YEARS, 0.4, STATIONS, ordered=True, deltas=[0.0, 0.02], reps=20)
+    rows.append(replace(rows[0], scenario="custom", delta=0.0))
+    text = cal.coverage_table(rows, cluster="year", strata="stations").splitlines()
+    assert text[0].endswith("share of 95%") and text[1].endswith("(target 0.95)")
+    assert text[2].split() == ["true", "diff", "0", "true", "diff", "0.02"]
+    assert text[3].split() == ["year", "effects", "CR2", "DeLong", "CR2", "DeLong"]
+    names = ["none", "shift both scorers", "also favor one scorer", "differ between stations"]
+    names += ["AR(1), favor one scorer", "AR(1), differ between stations", "custom"]
+    width = len("AR(1), differ between stations") + 2
+    assert [line[:width].strip() for line in text[4:]] == names
+    first = rows[0]
+    assert text[4].split()[1:3] == [f"{first.coverage_cr2:.3f}", f"{first.coverage_delong:.3f}"]
+    assert len(text[-1].split()) == 3  # the custom scenario has no cell at 0.02
+    assert cal.coverage_table(rows[:2], level=0.9).splitlines()[3].startswith("cluster effects")
 
 
 def test_draws_agree_with_the_library_interval() -> None:

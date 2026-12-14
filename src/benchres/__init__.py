@@ -1,6 +1,6 @@
 """Statistical resolution tools for small machine-learning benchmarks.
 
-This package holds the inference used in the paper *When Can a Small Benchmark Tell Two
+This package holds the inference used in the paper *When Can a Benchmark Tell Two
 Models Apart?*: rank AUC, (seed-averaged) paired DeLong tests,
 cluster bootstrap and jackknife for clustered test sets, minimum detectable
 differences, and the simulated calibration of the intervals on a test-set design. It depends only on
@@ -31,6 +31,7 @@ from benchres.calibration import (
     CalibrationRow,
     Scenario,
     calibrate_design,
+    coverage_table,
     default_scenarios,
     stratum_base_rates,
 )
@@ -51,6 +52,7 @@ from benchres.resampling import (
     cluster_bootstrap_delta,
     cluster_robust_brier_delta,
     cluster_robust_delta,
+    cluster_robust_loss_delta,
     cluster_robust_within_delta,
     jackknife_delta,
     percentile_ci,
@@ -58,7 +60,7 @@ from benchres.resampling import (
     within_auc,
 )
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 
 __all__ = [
     "CalibrationRow",
@@ -75,7 +77,9 @@ __all__ = [
     "cluster_bootstrap_delta",
     "cluster_robust_brier_delta",
     "cluster_robust_delta",
+    "cluster_robust_loss_delta",
     "cluster_robust_within_delta",
+    "coverage_table",
     "default_scenarios",
     "delong_components",
     "delong_covariance",

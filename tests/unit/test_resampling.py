@@ -223,3 +223,59 @@ def test_cluster_robust_brier_delta() -> None:
     assert cluster_robust_brier_delta(y, b, a, groups).delta == pytest.approx(-r.delta)
     with pytest.raises(ValueError):
         cluster_robust_brier_delta(y, a + 1.0, b, groups)
+
+
+def test_brier_is_the_squared_loss_case() -> None:
+    """The Brier wrapper reproduces the computation it had before 2.4.0 (inline here) to 1e-12."""
+    from benchres import cluster_robust_brier_delta
+    from benchres.resampling import _cluster_robust
+
+    rng = np.random.default_rng(4)
+    n = 230
+    y = rng.integers(0, 2, n)
+    a = np.clip(0.3 + 0.4 * y + rng.normal(0, 0.2, (3, n)), 0, 1)
+    b = np.clip(0.4 + 0.2 * y + rng.normal(0, 0.2, (3, n)), 0, 1)
+    groups = rng.integers(0, 15, n)  # unequal clusters
+    d = ((a - y) ** 2).mean(axis=0) - ((b - y) ** 2).mean(axis=0)
+    delta = float(d.mean())
+    psi = (d - delta) / n
+    old = _cluster_robust(delta, psi, groups, float(np.sqrt((psi**2).sum() * n / (n - 1))))
+    new = cluster_robust_brier_delta(y, a, b, groups)
+    for field in ("delta", "se_iid", "se_cr1", "se_cr2", "df", "p_value"):
+        assert getattr(new, field) == pytest.approx(getattr(old, field), abs=1e-12), field
+
+
+@pytest.mark.parametrize("loss", ["log", "absolute"])
+def test_cluster_robust_loss_delta(loss: str) -> None:
+    from benchres import cluster_robust_loss_delta
+
+    rng = np.random.default_rng(5)
+    n, g = 240, 12
+    y = rng.integers(0, 2, n)
+    pa = np.clip(0.3 + 0.4 * y + rng.normal(0, 0.15, (4, n)), 0.01, 0.99)
+    pb = np.clip(0.4 + 0.2 * y + rng.normal(0, 0.15, (4, n)), 0.01, 0.99)
+    if loss == "log":
+        la, lb = -(y * np.log(pa) + (1 - y) * np.log(1 - pa)), -(y * np.log(pb) + (1 - y) * np.log(1 - pb))
+    else:
+        la, lb = np.abs(pa - y), np.abs(pb - y)
+    groups = np.repeat(np.arange(g), n // g)
+    r = cluster_robust_loss_delta(la, lb, groups)
+    d = la.mean(0) - lb.mean(0)
+    assert r.delta == pytest.approx(la.mean() - lb.mean(), abs=1e-12)
+    assert r.se_iid == pytest.approx(d.std(ddof=1) / np.sqrt(n), abs=1e-12)
+    sums = np.array([((d[groups == k] - d.mean()) / n).sum() for k in range(g)])
+    assert r.se_cr1 == pytest.approx(np.sqrt(g / (g - 1) * (sums**2).sum()), abs=1e-12)
+    assert r.se_cr2 == pytest.approx(r.se_cr1) and r.df == pytest.approx(g - 1.0)  # equal clusters
+    assert cluster_robust_loss_delta(la[0], lb[0], groups).delta == pytest.approx(la[0].mean() - lb[0].mean())
+
+
+def test_cluster_robust_loss_delta_rejects_bad_input() -> None:
+    from benchres import cluster_robust_loss_delta
+
+    g = np.repeat(np.arange(4), 5)
+    with pytest.raises(ValueError, match="same number of cases"):
+        cluster_robust_loss_delta(np.ones(20), np.ones(19), g)
+    with pytest.raises(ValueError, match="finite"):
+        cluster_robust_loss_delta(np.r_[np.inf, np.ones(19)], np.ones(20), g)
+    with pytest.raises(ValueError, match="same number of cases"):
+        cluster_robust_loss_delta(np.ones((2, 2, 5)), np.ones((2, 2, 5)), g)
