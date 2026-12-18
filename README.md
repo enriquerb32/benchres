@@ -40,7 +40,10 @@ models = {"RF": z["RF"], "LSTM": z["LSTM"]}
 print(summary(report(z["y"], models, z["years"], pairs=[("RF", "LSTM")])))
 
 # 2. Possible before training: two simulated scorers on test sets
-#    with these years, stations and base rates; no model is needed
+#    with these years, stations and base rates; no model is needed.
+#    Here the rates come from the test labels, so this checks the
+#    finished test set. Before training, use rates from training or
+#    historical data (one per test case), never the test labels.
 rates = stratum_base_rates(z["y"], z["stations"])
 cov = calibrate_design(z["years"], rates, z["stations"])
 print("\n" + coverage_table(cov, cluster="year", strata="stations"))

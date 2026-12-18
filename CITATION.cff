@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+message: >-
+  If you use benchres, please cite the software (this entry). For the protocol and the
+  case studies, also cite the paper listed under references.
+type: software
+title: "benchres: which differences a small clustered benchmark can resolve"
+version: 2.4.0
+license: MIT
+authors:
+  - family-names: Real
+    given-names: Enrique
+repository-code: "https://github.com/enriquerb32/benchres"
+keywords:
+  - benchmarking
+  - model-evaluation
+  - auc
+  - cluster-robust
+  - statistical-power
+  - minimum-detectable-difference
+  - reproducibility
+abstract: >-
+  Small-sample cluster-robust (CR2) intervals with Bell-McCaffrey degrees of freedom for paired
+  differences in AUC, within-stratum AUC, Brier score and any mean of per-case losses between two
+  models on a test set whose cases come in groups, with seed variance, minimum detectable
+  differences, Holm correction for co-primary metrics and a simulated coverage check of the design.
+references:
+  - type: article
+    status: submitted
+    title: "When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets"
+    authors:
+      - family-names: Real
+        given-names: Enrique
+    repository-code: "https://github.com/enriquerb32/limits-of-resolution-qml"
+    identifiers:
+      - type: doi
+        value: 10.5281/zenodo.24451522
+        description: Archive of the paper's code and results

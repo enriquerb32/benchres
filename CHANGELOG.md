@@ -2,6 +2,11 @@
 
 ## 2.4.0
 
+- New `tests/unit/test_invariance.py`: AUC, within-stratum AUC, Brier and loss differences do not change with the
+  order of rows or seeds or the names of clusters and strata, and swapping the models only flips the sign.
+- New `CITATION.cff`, citing the software and listing the paper separately.
+- README: the calibration example says that base rates taken from the test labels check the finished test set;
+  before training they must come from training or historical data.
 - New module `benchres.collect`, which imports no learning library:
   `seed_predictions(model, x_train, y_train, x_test, seeds)` fits one model per training seed and returns the
   `(S, n)` test predictions (an estimator instance is copied with `random_state` set to each seed; a callable or a
