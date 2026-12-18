@@ -2,6 +2,16 @@
 
 ## 2.4.0
 
+- New module `benchres.collect`, which imports no learning library:
+  `seed_predictions(model, x_train, y_train, x_test, seeds)` fits one model per training seed and returns the
+  `(S, n)` test predictions (an estimator instance is copied with `random_state` set to each seed; a callable or a
+  class is used as a `seed -> estimator` factory; `predict_proba`, `decision_function` or `predict`);
+  `case_losses(y, predictions, loss)` gives squared, absolute, log and 0-1 losses for `cluster_robust_loss_delta`;
+  `save_scores` / `load_scores` write and read the `.npz` archive that `python -m benchres.report` reads, checking
+  shapes.
+- New `examples/sklearn_losses.py`: scikit-learn models on synthetic grouped data, compared on MSE, MAE, log-loss,
+  Brier score, accuracy and AUC, with what intervals that treat cases as independent would conclude. A unit test runs
+  it; the example is in the sdist.
 - New public function `cluster_robust_loss_delta(loss_a, loss_b, clusters)`: CR1 and CR2 (Bell–McCaffrey)
   inference for the paired difference of seed-mean per-case losses, for any metric that is a mean of per-case
   losses (squared error, log-loss, absolute error).

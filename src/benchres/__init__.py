@@ -35,6 +35,7 @@ from benchres.calibration import (
     default_scenarios,
     stratum_base_rates,
 )
+from benchres.collect import ScoreArchive, case_losses, load_scores, save_scores, seed_predictions
 from benchres.decision import JointVerdict, joint_holm
 from benchres.power import (
     design_effect,
@@ -70,9 +71,11 @@ __all__ = [
     "JointVerdict",
     "PairedTest",
     "Scenario",
+    "ScoreArchive",
     "__version__",
     "bell_mccaffrey_df",
     "calibrate_design",
+    "case_losses",
     "cluster_bootstrap_aucs",
     "cluster_bootstrap_delta",
     "cluster_robust_brier_delta",
@@ -87,12 +90,15 @@ __all__ = [
     "hanley_mcneil_se",
     "jackknife_delta",
     "joint_holm",
+    "load_scores",
     "mde",
     "mde_factor",
     "paired_delong",
     "paired_mde_hanley_mcneil",
     "percentile_ci",
     "rank_auc",
+    "save_scores",
+    "seed_predictions",
     "seed_share",
     "stratum_base_rates",
     "with_seed_variance",

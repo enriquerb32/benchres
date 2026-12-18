@@ -1,4 +1,5 @@
 graft tests
+graft examples
 include docs/protocol.md
 include CHANGELOG.md
 global-exclude __pycache__ *.py[cod]

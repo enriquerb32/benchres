@@ -15,7 +15,8 @@ From the predicted probabilities of each model and training seed, the labels and
 - intervals that add the variance across training seeds;
 - the minimum detectable difference (MDE) of the test set, also before any model is trained;
 - Holm correction on the joint $p$-value of two co-primary metrics (`joint_holm`);
-- a simulated check of interval coverage on your own test design (`calibrate_design`).
+- a simulated check of interval coverage on your own test design (`calibrate_design`);
+- helpers that collect per-seed predictions from any scikit-learn-style estimator and per-case losses (`seed_predictions`, `case_losses`, `save_scores`).
 
 ## Installation
 
@@ -69,6 +70,24 @@ The same report is available from the command line:
 ```bash
 python -m benchres.report scores.npz --clusters years --pair RF:LSTM
 ```
+
+## From scikit-learn, and for any mean of per-case losses
+
+`seed_predictions` fits one model per training seed and returns its test predictions in the layout above. It takes any estimator with the scikit-learn interface (scikit-learn, XGBoost, LightGBM, skorch for PyTorch), or a function `seed -> estimator`, and imports no learning library itself. `case_losses` turns predictions into per-case losses, so any metric that is a mean of them gets a CR2 interval: mean squared or absolute error, log-loss, the Brier score or the accuracy (through the 0-1 loss).
+
+```python
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import Ridge
+from benchres import case_losses, cluster_robust_loss_delta, save_scores, seed_predictions
+
+rf = seed_predictions(RandomForestRegressor(), x_train, y_train, x_test, seeds=range(5), method="predict")
+ridge = seed_predictions(Ridge(), x_train, y_train, x_test, seeds=range(5), method="predict")
+res = cluster_robust_loss_delta(case_losses(y_test, rf), case_losses(y_test, ridge), groups_test)  # MSE
+print(res.delta, res.ci())  # negative: RF has the lower error
+save_scores("scores.npz", y_test, groups_test, {"RF": rf, "Ridge": ridge}, clusters_key="groups")
+```
+
+[examples/sklearn_losses.py](https://github.com/enriquerb32/benchres/blob/main/examples/sklearn_losses.py) runs this on synthetic grouped data, for a regression and a classification, and prints next to each CR2 interval what an interval that treats the test cases as independent would conclude.
 
 *Not resolved* means that a difference is not established, not that the models are equal. The MDE describes the sensitivity of the test set; it is not a threshold for an observed difference. The package assumes clusters that are independent of one another along a single grouping. The ten-item reporting protocol is in [docs/protocol.md](https://github.com/enriquerb32/benchres/blob/main/docs/protocol.md).
 
