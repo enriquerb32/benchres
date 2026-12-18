@@ -21,32 +21,42 @@ seed-mean AUCs with
 Labels, clusters and scores must be in the same row order. The report cannot detect a wrong order of the clusters,
 which changes the intervals but not the differences.
 
-Command line (scores in one ``.npz``: ``y``, a cluster array and one ``(S, n)`` array per model)::
+Command line (scores in one ``.npz``: ``y``, a cluster array and one ``(S, n)`` array per model; an archive written
+by :func:`benchres.save_scores` also names its keys, so ``--clusters`` and ``--strata`` can be left out)::
 
     python -m benchres.report scores.npz --clusters years --pair RF:LSTM --pair RF:QNN \
         --family RF:LSTM --family RF:QNN --shared QTL:LSTM --deltas 0.01 0.02 --n-target 2100 --out report.json
+    python -m benchres.report scores.npz --pair RF:LSTM --metric auc --metric log --calibrate
+
+``--metric`` adds the CR2 interval of any mean of per-case losses; ``--calibrate`` adds the simulated coverage of the
+intervals on this test design (item 3), and says whether its base rates came from the test labels (a diagnostic) or
+were supplied with ``--base-rates`` or ``save_scores(base_rates=...)``.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 from scipy.stats import nct
 from scipy.stats import t as student_t
 
+from benchres._io import dump_json
+from benchres._version import __version__
 from benchres.auc import paired_delong, rank_auc
+from benchres.calibration import calibrate_design, coverage_table, stratum_base_rates
+from benchres.collect import _LOSSES, ScoreArchive, case_losses, load_scores
 from benchres.decision import holm as holm  # re-exported: report.holm predates benchres.decision
 from benchres.power import mde
 from benchres.resampling import (
     ClusterRobustResult,
     cluster_bootstrap_delta,
     cluster_robust_delta,
+    cluster_robust_loss_delta,
     percentile_ci,
     with_seed_variance,
 )
@@ -275,12 +285,54 @@ def _pair(text: str) -> Pair:
     return a, b
 
 
+_DIAGNOSTIC = "test labels: a diagnostic of the finished test set, not a check before training"
+
+
+def _base_rates(text: str | None, models: dict[str, Any], arc: ScoreArchive) -> tuple[NDArray[np.float64] | float, str]:
+    """Return the base rates for ``--calibrate`` and their source; a key named in ``text`` leaves ``models``."""
+    if text is not None:
+        if text in models:
+            return np.asarray(models.pop(text), dtype=np.float64).ravel(), f"archive key {text!r}"
+        try:
+            return float(text), "given on the command line"
+        except ValueError:
+            raise SystemExit(f"--base-rates: {text!r} is neither a number nor a key of the archive") from None
+    if arc.base_rates is not None:
+        return arc.base_rates, "stored in the archive"
+    if arc.strata is not None:
+        return stratum_base_rates(arc.y, arc.strata), _DIAGNOSTIC
+    return float(np.mean(arc.y)), _DIAGNOSTIC
+
+
+def _loss_comparisons(
+    arc: ScoreArchive, models: Mapping[str, Any], pairs: Iterable[Pair], loss: str, level: float
+) -> dict[str, Any]:
+    """CR2 inference for the difference of seed-mean per-case losses, ``A - B``, for every pair."""
+    out: dict[str, Any] = {}
+    for a_name, b_name in pairs:
+        for m in (a_name, b_name):
+            if m not in models:
+                raise KeyError(f"model {m!r} not in scores")
+        res = cluster_robust_loss_delta(
+            case_losses(arc.y, models[a_name], loss), case_losses(arc.y, models[b_name], loss), arc.clusters
+        )
+        out[f"{a_name}-{b_name}"] = res.to_dict(level)
+    return out
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Command-line entry point: read an archive of scores, print the report and optionally write it as JSON."""
     ap = argparse.ArgumentParser(prog="python -m benchres.report", description=__doc__.split("\n\n")[0])
     ap.add_argument("npz", help="archive with labels, cluster labels and one (S, n) score array per model")
-    ap.add_argument("--labels", default="y", help="key of the 0/1 labels (default y)")
-    ap.add_argument("--clusters", required=True, help="key of the cluster labels (e.g. test years)")
+    ap.add_argument("--labels", default=None, help="key of the labels (default: from the archive, else y)")
+    ap.add_argument(
+        "--clusters", default=None, help="key of the cluster labels, e.g. test years (default: from the archive)"
+    )
+    ap.add_argument(
+        "--strata",
+        default=None,
+        help="key of the strata, e.g. stations; never read as a model (default: from the archive)",
+    )
     ap.add_argument("--pair", type=_pair, action="append", required=True, help="A:B, repeatable")
     ap.add_argument("--shared", type=_pair, action="append", default=[], help="pairs that share a fitted component")
     ap.add_argument("--family", type=_pair, action="append", default=[], help="pairs of the Holm family")
@@ -293,21 +345,45 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--deltas", type=float, nargs="+", default=[0.005, 0.01, 0.02, 0.03])
     ap.add_argument("--n-target", type=int, default=None, help="test size for the rescaled power curve")
+    ap.add_argument(
+        "--metric",
+        action="append",
+        choices=("auc", *_LOSSES),
+        default=None,
+        help="auc (default) or a per-case loss (squared, absolute, log, zero_one), repeatable; Holm, seeds and MDE "
+        "are given for the AUC",
+    )
+    ap.add_argument(
+        "--calibrate", action="store_true", help="also simulate the coverage of the intervals on this design (item 3)"
+    )
+    ap.add_argument(
+        "--base-rates",
+        default=None,
+        help="for --calibrate: a share of positives, or the key of one per case; default: the rates stored with "
+        "save_scores(base_rates=...), else the test labels (then the check is only a diagnostic)",
+    )
+    ap.add_argument("--ordered", action="store_true", help="for --calibrate: consecutive cluster labels (adds AR(1))")
+    ap.add_argument("--reps", type=int, default=1000, help="for --calibrate: simulated test sets per row")
     ap.add_argument("--out", default=None, help="write the report as JSON")
     a = ap.parse_args(argv)
-    z = np.load(a.npz)
-    models = {k: z[k] for k in z.files if k not in (a.labels, a.clusters)}
-    res = report(
-        z[a.labels],
-        models,
-        z[a.clusters],
-        a.pair,
-        a.shared,
-        a.family,
-        Assumptions(a.alpha, a.power, a.n_boot, a.seed, tuple(a.deltas), a.n_target),
-        a.deterministic,
-    )
-    print(f"n={res['n_test']} prevalence={res['prevalence']:.3f} clusters={res['n_clusters']}")
+    arc = load_scores(a.npz, labels_key=a.labels, clusters_key=a.clusters, strata_key=a.strata)
+    models: dict[str, Any] = dict(arc.scores)
+    rates = _base_rates(a.base_rates, models, arc) if a.calibrate else None
+    metrics = a.metric or ["auc"]
+    assumptions = Assumptions(a.alpha, a.power, a.n_boot, a.seed, tuple(a.deltas), a.n_target)
+    if "auc" in metrics:
+        res = report(arc.y, models, arc.clusters, a.pair, a.shared, a.family, assumptions, a.deterministic)
+    else:
+        res = {
+            "assumptions": asdict(assumptions),
+            "n_test": int(arc.y.size),
+            "n_clusters": int(np.unique(arc.clusters).size),
+            "pairs": {},
+        }
+    res["benchres_version"] = __version__
+    res["archive"] = arc.meta
+    head = f"n={res['n_test']} clusters={res['n_clusters']}"
+    print(head if "prevalence" not in res else f"{head} prevalence={res['prevalence']:.3f}")
     for k, r in res["pairs"].items():
         holm_txt = "" if r["p_holm"] is None else f" Holm p={r['p_holm']:.3f}"
         lo, hi = r["ci_primary"]
@@ -318,9 +394,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"{holm_txt}{seeds_txt}  DeLong p={r['p_delong']:.3f}  ratio {r['ratio_cluster_iid']:.2f}"
             f"  MDE {r['mde_primary']:.3f} (DeLong {r['mde_delong']:.3f})"
         )
+    for loss in (m for m in metrics if m != "auc"):
+        block = _loss_comparisons(arc, models, a.pair, loss, 1 - a.alpha)
+        res.setdefault("losses", {})[loss] = block
+        for k, r in block.items():
+            lo, hi = r["ci"]
+            print(
+                f"{k:28s} {loss} loss d={r['delta']:+.4f}  CR2 [{lo:+.4f},{hi:+.4f}] p={r['p_value']:.3f}"
+                f"  resolved: {'yes' if r['resolved'] else 'no'}"
+            )
+    if rates is not None:
+        cov = calibrate_design(
+            arc.clusters, rates[0], arc.strata, ordered=a.ordered, reps=a.reps, level=1 - a.alpha, random_state=a.seed
+        )
+        res["calibration"] = {"base_rates": rates[1], "reps": a.reps, "rows": [r.to_dict() for r in cov]}
+        print(f"\nBase rates: {rates[1]}")
+        print(coverage_table(cov, level=1 - a.alpha))
     if a.out:
-        with open(a.out, "w", encoding="utf-8") as fh:
-            json.dump(res, fh, indent=2)
+        dump_json(res, a.out)
     return 0
 
 

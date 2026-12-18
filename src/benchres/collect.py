@@ -28,6 +28,7 @@ True
 from __future__ import annotations
 
 import copy
+import json
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -35,6 +36,8 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+
+from benchres._version import __version__
 
 _METHODS = ("auto", "predict_proba", "decision_function", "predict")
 _LOSSES = ("squared", "absolute", "log", "zero_one")
@@ -146,14 +149,33 @@ def case_losses(
     return np.asarray(out, dtype=np.float64)
 
 
+META_KEY = "__benchres__"
+"""Key of the JSON metadata that :func:`save_scores` writes into every archive."""
+SCHEMA = 1
+_DEFAULT_KEYS = {"labels": "y", "clusters": "clusters", "strata": "strata", "base_rates": "base_rates"}
+
+
 @dataclass(frozen=True)
 class ScoreArchive:
-    """Contents of a scores archive: labels, cluster labels, optional strata and one ``(S, n)`` array per model."""
+    """Contents of a scores archive: labels, cluster labels, one ``(S, n)`` array per model and optional extras.
+
+    ``base_rates`` are the expected shares of positives per case that the user stored for a design check made without
+    the test labels; ``meta`` is the metadata written by :func:`save_scores` (``None`` for archives made by hand).
+    """
 
     y: NDArray[Any]
     clusters: NDArray[Any]
     scores: dict[str, NDArray[np.float64]]
     strata: NDArray[Any] | None = None
+    base_rates: NDArray[np.float64] | None = None
+    meta: dict[str, Any] | None = None
+
+
+def _per_case(values: ArrayLike, n: int, name: str) -> NDArray[Any]:
+    arr = np.asarray(values)
+    if arr.shape != (n,):
+        raise ValueError(f"{name} must have shape ({n},), got {arr.shape}")
+    return arr
 
 
 def save_scores(
@@ -163,31 +185,37 @@ def save_scores(
     scores: Mapping[str, ArrayLike],
     *,
     strata: ArrayLike | None = None,
+    base_rates: ArrayLike | float | None = None,
     labels_key: str = "y",
     clusters_key: str = "clusters",
     strata_key: str = "strata",
 ) -> None:
-    """Write labels, clusters, optional strata and per-seed scores to one ``.npz`` file, checking their shapes.
+    """Write labels, clusters, per-seed scores and optional extras to one ``.npz`` file, checking their shapes.
 
-    The file is the input of ``python -m benchres.report PATH --clusters CLUSTERS_KEY``; that command treats every
-    other key as a model, so pass ``strata`` only to archives read with :func:`load_scores` or ``np.load``.
+    ``strata`` gives the stratum of every case (e.g. its station). ``base_rates`` is the expected share of positives,
+    one number or one per case, taken from training, validation or historical data; ``python -m benchres.report
+    --calibrate`` then uses it instead of the test labels. The archive also stores, under :data:`META_KEY`, the
+    benchres version, a schema number, the keys and the model names, so that ``load_scores`` and the report command
+    find everything without being told the keys.
     """
     labels = np.asarray(y)
     if labels.ndim != 1:
         raise ValueError(f"labels must be 1-D, got shape {labels.shape}")
     n = labels.size
-    groups = np.asarray(clusters)
-    if groups.shape != (n,):
-        raise ValueError(f"clusters must have shape ({n},), got {groups.shape}")
-    reserved = {labels_key, clusters_key, strata_key}
-    arrays: dict[str, NDArray[Any]] = {labels_key: labels, clusters_key: groups}
+    arrays: dict[str, NDArray[Any]] = {labels_key: labels, clusters_key: _per_case(clusters, n, "clusters")}
+    keys: dict[str, str | None] = {"labels": labels_key, "clusters": clusters_key, "strata": None, "base_rates": None}
     if strata is not None:
-        st = np.asarray(strata)
-        if st.shape != (n,):
-            raise ValueError(f"strata must have shape ({n},), got {st.shape}")
-        arrays[strata_key] = st
+        arrays[strata_key] = _per_case(strata, n, "strata")
+        keys["strata"] = strata_key
+    if base_rates is not None:
+        rates = np.broadcast_to(np.asarray(base_rates, dtype=np.float64), (n,)).copy()
+        if not np.all((rates > 0) & (rates < 1)):
+            raise ValueError("base_rates must be in (0, 1)")
+        arrays[_DEFAULT_KEYS["base_rates"]] = rates
+        keys["base_rates"] = _DEFAULT_KEYS["base_rates"]
     if not scores:
         raise ValueError("at least one model is required")
+    reserved = {labels_key, clusters_key, strata_key, _DEFAULT_KEYS["base_rates"], META_KEY}
     for name, s in scores.items():
         if name in reserved:
             raise ValueError(f"model name {name!r} clashes with a reserved key")
@@ -195,25 +223,54 @@ def save_scores(
         if mat.ndim != 2 or mat.shape[1] != n:
             raise ValueError(f"scores of {name!r} must have shape (n,) or (S, n) with n={n}, got {np.shape(s)}")
         arrays[name] = mat
+    meta = {"schema": SCHEMA, "benchres_version": __version__, "keys": keys, "models": list(scores)}
+    arrays[META_KEY] = np.array(json.dumps(meta))
     np.savez(path, **arrays)  # type: ignore[arg-type]
 
 
 def load_scores(
     path: str | os.PathLike[str],
     *,
-    labels_key: str = "y",
-    clusters_key: str = "clusters",
-    strata_key: str = "strata",
+    labels_key: str | None = None,
+    clusters_key: str | None = None,
+    strata_key: str | None = None,
 ) -> ScoreArchive:
-    """Read an archive written by :func:`save_scores` (or by hand with ``np.savez`` and the same keys)."""
+    """Read an archive written by :func:`save_scores`, or by hand with ``np.savez``.
+
+    Keys that are not given come from the archive's metadata or, without metadata, default to ``y``, ``clusters`` and
+    ``strata``. Every other array, except ``base_rates``, is a model.
+    """
     with np.load(path) as z:
         files = set(z.files)
-        for key in (labels_key, clusters_key):
-            if key not in files:
-                raise KeyError(f"{key!r} not in {path}")
-        strata = z[strata_key] if strata_key in files else None
-        scores = {k: np.atleast_2d(z[k]) for k in z.files if k not in (labels_key, clusters_key, strata_key)}
-        return ScoreArchive(z[labels_key], z[clusters_key], scores, strata)
+        meta: dict[str, Any] | None = json.loads(str(z[META_KEY])) if META_KEY in files else None
+        if meta is not None and meta.get("schema", 0) > SCHEMA:
+            raise ValueError(f"{path} uses archive schema {meta['schema']}; this benchres reads up to {SCHEMA}")
+        stored: dict[str, str | None] = dict(_DEFAULT_KEYS) if meta is None else meta["keys"]
+        given = {"labels": labels_key, "clusters": clusters_key, "strata": strata_key}
+        keys = {k: given.get(k) or stored.get(k) for k in _DEFAULT_KEYS}
+        for role in ("labels", "clusters"):
+            if keys[role] not in files:
+                raise KeyError(f"{keys[role]!r} ({role}) not in {path}")
+        extras = {k: z[keys[k]] if keys[k] in files else None for k in ("strata", "base_rates")}
+        skip = {*keys.values(), META_KEY}
+        scores = {k: np.atleast_2d(z[k]) for k in z.files if k not in skip}
+        rates = extras["base_rates"]
+        return ScoreArchive(
+            z[keys["labels"]],
+            z[keys["clusters"]],
+            scores,
+            extras["strata"],
+            None if rates is None else rates.astype(np.float64),
+            meta,
+        )
 
 
-__all__: list[str] = ["ScoreArchive", "case_losses", "load_scores", "save_scores", "seed_predictions"]
+__all__: list[str] = [
+    "META_KEY",
+    "SCHEMA",
+    "ScoreArchive",
+    "case_losses",
+    "load_scores",
+    "save_scores",
+    "seed_predictions",
+]

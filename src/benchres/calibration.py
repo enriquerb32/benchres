@@ -23,14 +23,17 @@ groupings (e.g. patients by hospital and by device) need another estimator.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.special import expit, logit
 from scipy.stats import norm
 
+from benchres._io import dump_json
 from benchres._validation import as_clusters, as_labels, check_open_unit
 from benchres.resampling import (
     ClusterRobustResult,
@@ -134,6 +137,14 @@ class CalibrationRow:
     resolved_cr2_within: float | None = None
     resolved_both: float | None = None
     ratio_q05_within: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """All fields as a dictionary."""
+        return asdict(self)
+
+    def to_json(self, path: str | os.PathLike[str] | None = None) -> str:
+        """:meth:`to_dict` as JSON; also written to ``path`` if given."""
+        return dump_json(self.to_dict(), path)
 
 
 def stratum_base_rates(y: ArrayLike, strata: ArrayLike) -> NDArray[np.float64]:

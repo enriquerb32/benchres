@@ -19,6 +19,7 @@ Example
 2.8
 """
 
+from benchres._version import __version__
 from benchres.auc import (
     DeLongComponents,
     PairedTest,
@@ -60,8 +61,6 @@ from benchres.resampling import (
     with_seed_variance,
     within_auc,
 )
-
-__version__ = "2.4.0"
 
 __all__ = [
     "CalibrationRow",

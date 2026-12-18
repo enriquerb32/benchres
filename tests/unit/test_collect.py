@@ -190,8 +190,10 @@ def test_save_and_load_scores_round_trip(tmp_path: Path) -> None:
     save_scores(tmp_path / "plain.npz", y, years, {"RF": np.ones(4)}, clusters_key="years")
     plain = load_scores(tmp_path / "plain.npz", clusters_key="years")
     assert plain.strata is None and set(plain.scores) == {"RF"}
+    assert load_scores(tmp_path / "plain.npz").clusters.tolist() == years.tolist()  # keys from the metadata
+    np.savez(tmp_path / "hand.npz", y=y, years=years, RF=np.ones(4))
     with pytest.raises(KeyError):
-        load_scores(tmp_path / "plain.npz")
+        load_scores(tmp_path / "hand.npz")  # no metadata: the clusters key must be given
 
 
 def test_save_scores_errors(tmp_path: Path) -> None:

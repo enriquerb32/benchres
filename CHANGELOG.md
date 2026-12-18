@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.5.0
+
+Workflow only: every 2.4.0 function returns the same numbers.
+
+- New `python -m benchres.demo [--save scores.npz]`: a synthetic grouped benchmark analysed end to end, with base
+  rates known before training, so that a first analysis needs no data.
+- `python -m benchres.report`: `--strata KEY` (never read as a model, which fixes archives with strata);
+  `--metric` (repeatable: `auc`, `squared`, `absolute`, `log`, `zero_one`) for CR2 intervals of per-case losses;
+  `--calibrate` with `--base-rates`, `--reps` and `--ordered` for the coverage check of the design, which states
+  whether the base rates came from the test labels (a diagnostic) or were supplied; `--clusters` is optional for
+  archives written by `save_scores`. The JSON output records the benchres version and the archive metadata.
+- `save_scores` stores metadata under `__benchres__` (schema 1, benchres version, keys, model names) and optional
+  `base_rates`; `load_scores` reads keys from it, returns `base_rates` and `meta`, and refuses newer schemas. Without
+  metadata it keeps the 2.4.0 defaults.
+- `ClusterRobustResult.to_dict(level)` / `to_json(path)` (with the interval, p-value and verdict) and
+  `CalibrationRow.to_dict()` / `to_json(path)`.
+
 ## 2.4.0
 
 - New `tests/unit/test_invariance.py`: AUC, within-stratum AUC, Brier and loss differences do not change with the

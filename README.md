@@ -24,6 +24,15 @@ From the predicted probabilities of each model and training seed, the labels and
 pip install benchres
 ```
 
+## Try it without data
+
+```bash
+python -m benchres.demo --save scores.npz
+python -m benchres.report scores.npz --pair A:B --metric auc --metric log --calibrate
+```
+
+The demo builds a synthetic benchmark (16 years, three stations, two models with five seeds each), prints the comparison and the coverage of the intervals on that design, and saves the archive. The second command runs the same analysis from the archive: `--metric` adds any mean of per-case losses (`squared`, `absolute`, `log`, `zero_one`), `--calibrate` the coverage check, and `--out report.json` writes everything as JSON. The archive names its own keys, so `--clusters` and `--strata` are needed only for archives written by hand.
+
 ## Example
 
 For every test case, in the same row order: its label (0 or 1), its cluster (here the year), its stratum (here the station) and each model's predicted probability for every seed, saved to `scores.npz` with `np.savez`:
@@ -71,8 +80,12 @@ The table comes from two simulated scorers, not from the two models: its rows ar
 The same report is available from the command line:
 
 ```bash
-python -m benchres.report scores.npz --clusters years --pair RF:LSTM
+python -m benchres.report scores.npz --clusters years --strata stations --pair RF:LSTM --calibrate
 ```
+
+With `--calibrate` the command says where the base rates came from. Without other information they come from the test labels, and it reports the check as a diagnostic. For a check before training, store rates from training or historical data with `save_scores(..., base_rates=...)` or pass `--base-rates`.
+
+Results also come as data: `ClusterRobustResult` and `CalibrationRow` have `to_dict()` and `to_json(path)`.
 
 ## From scikit-learn, and for any mean of per-case losses
 
@@ -96,7 +109,7 @@ save_scores("scores.npz", y_test, groups_test, {"RF": rf, "Ridge": ridge}, clust
 
 ## Relation to the paper
 
-benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). Version 2.4.0 on PyPI is the same code as the package in the paper's repository, [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
+benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). Version 2.4.0 is the same code as the package in the paper's repository; 2.5.0 adds the demo, the command-line options, archive metadata and JSON output, and gives the same numbers. The paper's repository is [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
 
 ## Development
 
