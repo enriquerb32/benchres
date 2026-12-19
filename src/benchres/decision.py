@@ -42,15 +42,27 @@ class JointVerdict:
 
 
 def joint_holm(
-    family: Mapping[str, Sequence[ClusterRobustResult]], alpha: float = 0.05, level: float = 0.95
+    family: Mapping[str, Sequence[ClusterRobustResult]],
+    alpha: float = 0.05,
+    level: float = 0.95,
+    lower_is_better: Sequence[bool] | None = None,
 ) -> dict[str, JointVerdict]:
     """Two-metric (or k-metric) decision rule with Holm on the joint p-value within a declared family.
 
     ``family`` maps each comparison to its primary results, one per co-primary metric and in the same order for every
     comparison (e.g. ``[cluster_robust_delta(...), cluster_robust_within_delta(...)]``). The joint p-value of a
-    comparison is ``max(p_k)`` if all estimates have the same sign and 1 otherwise. If each one-sided p-value is
+    comparison is ``max(p_k)`` if all estimates favour the same model and 1 otherwise. If each one-sided p-value is
     valid, the joint test keeps the probability of a false rejection within the family at ``alpha``, whatever the
     dependence between the metrics; Holm on per-metric p-values would bound it only by ``k * alpha``.
+
+    ``lower_is_better`` holds one flag per metric position, ``True`` for a loss (Brier score, log-loss, any mean
+    loss), whose difference is negative when ``A`` is better. Without it every metric is read as higher-is-better, so
+    an AUC and a loss on which ``A`` is better on both would show opposite signs and a joint p-value of 1.
+
+    >>> from benchres.resampling import ClusterRobustResult as R
+    >>> auc_and_brier = {"A-B": [R(0.02, 1.0, 0.005, 0.005, 15.9), R(-0.01, 1.0, 0.002, 0.002, 15.9)]}
+    >>> joint_holm(auc_and_brier, lower_is_better=[False, True])["A-B"].verdict
+    'resolved'
 
     >>> from benchres.resampling import ClusterRobustResult as R
     >>> fam = {"A-B": [R(0.02, 1.0, 0.005, 0.005, 15.9), R(0.02, 1.0, 0.006, 0.006, 15.9)],
@@ -64,9 +76,15 @@ def joint_holm(
     sizes = {len(rs) for rs in family.values()}
     if len(sizes) != 1 or 0 in sizes:
         raise ValueError("every comparison needs the same, positive number of metrics")
+    (k,) = sizes
+    if lower_is_better is None:
+        lower_is_better = [False] * k
+    if len(lower_is_better) != k:
+        raise ValueError(f"lower_is_better needs one flag per metric ({k}), got {len(lower_is_better)}")
+    orient = [-1.0 if flag else 1.0 for flag in lower_is_better]
     p_joint, verdicts = {}, {}
     for name, rs in family.items():
-        signs = {np.sign(r.delta) for r in rs}
+        signs = {np.sign(o * r.delta) for o, r in zip(orient, rs, strict=True)}
         p_joint[name] = max(r.p_value for r in rs) if len(signs) == 1 and 0.0 not in signs else 1.0
         excl = [(lo > 0 or hi < 0) for lo, hi in (r.ci(level) for r in rs)]
         if all(excl) and len(signs) == 1:

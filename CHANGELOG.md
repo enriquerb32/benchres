@@ -24,6 +24,9 @@ Every 2.4.0 function returns the same numbers by default.
   exploratory, whether it survives sensitivity variants, and, when it is not resolved, how many clusters would be
   needed. `explain()` prints them. Metrics where lower is better (Brier score, log-loss) are oriented before the
   same-direction rule is applied, so AUC and a loss can be co-primary.
+- `joint_holm(..., lower_is_better=[...])`: one flag per metric position. Before, an AUC and a loss on which one
+  model is better on both showed opposite signs, so the comparison came out "metric-dependent" with a joint p-value
+  of 1. The default (every metric higher-is-better) gives the 2.4.0 results, so two AUCs are unaffected.
 - New `clusters_needed(se, df, n_clusters, target)`: the number of clusters at which the MDE of a CR2 decision falls
   to a target difference (Table S10 of the paper).
 
