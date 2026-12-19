@@ -17,13 +17,16 @@ resampled row, ``O(k n log n)``, with bit-identical results.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.stats import t as student_t
 
+from benchres._io import dump_json
 from benchres._validation import as_clusters, as_labels, as_paired, as_score_matrix, check_open_unit
 from benchres.auc import _rank_auc_unchecked, delong_components
 
@@ -239,6 +242,15 @@ class ClusterRobustResult:
     def p_value(self) -> float:
         """Two-sided p-value of the CR2 t statistic with ``df`` degrees of freedom."""
         return float(2.0 * student_t.sf(abs(self.delta) / self.se_cr2, self.df))
+
+    def to_dict(self, level: float = 0.95) -> dict[str, Any]:
+        """Fields plus the CR2 interval at ``level``, its p-value and whether it excludes zero (``resolved``)."""
+        lo, hi = self.ci(level)
+        return {**asdict(self), "level": level, "ci": [lo, hi], "p_value": self.p_value, "resolved": lo > 0 or hi < 0}
+
+    def to_json(self, path: str | os.PathLike[str] | None = None, level: float = 0.95) -> str:
+        """:meth:`to_dict` as JSON; also written to ``path`` if given."""
+        return dump_json(self.to_dict(level), path)
 
 
 def _cluster_robust(

@@ -15,6 +15,7 @@ From the predicted probabilities of each model and training seed, the labels and
 - intervals that add the variance across training seeds;
 - the minimum detectable difference (MDE) of the test set, also before any model is trained;
 - Holm correction on the joint $p$-value of two co-primary metrics (`joint_holm`);
+- one verdict per comparison in plain words, `better`, `equivalent`, `not worse` or `inconclusive`, with its reasons and the clusters a test set would need (`decide`);
 - a simulated check of interval coverage on your own test design (`calibrate_design`);
 - helpers that collect per-seed predictions from any scikit-learn-style estimator and per-case losses (`seed_predictions`, `case_losses`, `save_scores`).
 
@@ -23,6 +24,15 @@ From the predicted probabilities of each model and training seed, the labels and
 ```bash
 pip install benchres
 ```
+
+## Try it without data
+
+```bash
+python -m benchres.demo --save scores.npz
+python -m benchres.report scores.npz --pair A:B --metric auc --metric log --calibrate
+```
+
+The demo builds a synthetic benchmark (16 years, three stations, two models with five seeds each), prints the comparison and the coverage of the intervals on that design, and saves the archive. The second command runs the same analysis from the archive: `--metric` adds any mean of per-case losses (`squared`, `absolute`, `log`, `zero_one`), `--calibrate` the coverage check, and `--out report.json` writes everything as JSON. The archive names its own keys, so `--clusters` and `--strata` are needed only for archives written by hand.
 
 ## Example
 
@@ -40,7 +50,10 @@ models = {"RF": z["RF"], "LSTM": z["LSTM"]}
 print(summary(report(z["y"], models, z["years"], pairs=[("RF", "LSTM")])))
 
 # 2. Possible before training: two simulated scorers on test sets
-#    with these years, stations and base rates; no model is needed
+#    with these years, stations and base rates; no model is needed.
+#    Here the rates come from the test labels, so this checks the
+#    finished test set. Before training, use rates from training or
+#    historical data (one per test case), never the test labels.
 rates = stratum_base_rates(z["y"], z["stations"])
 cov = calibrate_design(z["years"], rates, z["stations"])
 print("\n" + coverage_table(cov, cluster="year", strata="stations"))
@@ -68,8 +81,50 @@ The table comes from two simulated scorers, not from the two models: its rows ar
 The same report is available from the command line:
 
 ```bash
-python -m benchres.report scores.npz --clusters years --pair RF:LSTM
+python -m benchres.report scores.npz --clusters years --strata stations --pair RF:LSTM --calibrate
 ```
+
+With `--calibrate` the command says where the base rates came from. Without other information they come from the test labels, and it reports the check as a diagnostic. For a check before training, store rates from training or historical data with `save_scores(..., base_rates=...)` or pass `--base-rates`.
+
+Results also come as data: `ClusterRobustResult` and `CalibrationRow` have `to_dict()` and `to_json(path)`.
+
+## A verdict in plain words
+
+`decide` states one outcome per comparison of a declared family (`better`, `equivalent`, `not worse` or
+`inconclusive`), the reasons in plain words, machine-readable codes for CI checks or dashboards, and, when nothing
+is resolved, how many clusters would be needed. Superiority needs every co-primary metric to favour the same model
+and the joint test to pass Holm; equivalence and non-inferiority use margins that you fix before seeing the results,
+one per metric if their scales differ. Losses are declared in `lower_is_better`.
+
+```python
+from benchres import cluster_robust_brier_delta, cluster_robust_delta, cluster_robust_within_delta, decide, explain
+from benchres.demo import make_data
+
+d = make_data(0)  # the synthetic benchmark of python -m benchres.demo
+y, years, stations = d["y"], d["years"], d["stations"]
+family = {("A", "B"): {
+    "auc": cluster_robust_delta(y, d["A"], d["B"], years),
+    "within": cluster_robust_within_delta(y, d["A"], d["B"], stations, years),
+    "brier": cluster_robust_brier_delta(y, d["A"], d["B"], years),
+}}
+margins = {"auc": 0.02, "within": 0.02, "brier": 0.01}  # fixed before looking at the results
+print(explain(decide(family, margin=margins, lower_is_better=["brier"], n_clusters=16)))
+```
+
+```text
+A vs B: A is not worse than B by more than the margins (auc 0.02, within 0.02, brier 0.01); whether it is better, this test set cannot tell.
+  - auc: A - B = +0.0483, 95% interval [-0.0178, +0.1143], p = 0.140 -> includes zero; detects about 0.093 with 80% power
+  - within: A - B = +0.0458, 95% interval [-0.0171, +0.1087], p = 0.142 -> includes zero; detects about 0.089 with 80% power
+  - brier (lower is better): A - B = -0.0155, 95% interval [-0.0403, +0.0093], p = 0.204 -> includes zero; detects about 0.035 with 80% power
+  - Every interval includes zero. This test set detects true differences of about 0.093 (auc), 0.089 (within) and 0.035 (brier) with 80% power; smaller ones would usually go undetected.
+  - The 90% intervals exclude a loss larger than the margins (auc 0.02, within 0.02, brier 0.01) for A on every metric (not adjusted for multiplicity).
+  - About 304 clusters instead of 16 would give 80% power for true differences at the margins (auc 0.02, within 0.02, brier 0.01) on every metric (assumes added clusters independent and alike).
+```
+
+`with_seeds` limits a `better` verdict to the trained models when the interval with the seed variance includes
+zero, `design_coverage` (from `calibrate_design`) marks it exploratory below 93 % coverage, and `variants` (for
+example blocks of consecutive clusters) says whether it is robust. Equivalence and non-inferiority are not adjusted
+for multiplicity.
 
 ## From scikit-learn, and for any mean of per-case losses
 
@@ -93,7 +148,7 @@ save_scores("scores.npz", y_test, groups_test, {"RF": rf, "Ridge": ridge}, clust
 
 ## Relation to the paper
 
-benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). Version 2.4.0 on PyPI is the same code as the package in the paper's repository, [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
+benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). Version 2.4.0 is the same code as the package in the paper's repository; 2.5.0 adds the demo, the command-line options, archive metadata and JSON output, and gives the same numbers. The paper's repository is [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
 
 ## Development
 

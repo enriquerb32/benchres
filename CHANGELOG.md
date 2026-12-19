@@ -1,7 +1,46 @@
 # Changelog
 
+## 2.5.0
+
+Every 2.4.0 function returns the same numbers by default.
+
+- New `python -m benchres.demo [--save scores.npz]`: a synthetic grouped benchmark analysed end to end, with base
+  rates known before training, so that a first analysis needs no data.
+- `python -m benchres.report`: `--strata KEY` (never read as a model, which fixes archives with strata);
+  `--metric` (repeatable: `auc`, `squared`, `absolute`, `log`, `zero_one`) for CR2 intervals of per-case losses;
+  `--calibrate` with `--base-rates`, `--reps` and `--ordered` for the coverage check of the design, which states
+  whether the base rates came from the test labels (a diagnostic) or were supplied; `--clusters` is optional for
+  archives written by `save_scores`. The JSON output records the benchres version and the archive metadata.
+- `save_scores` stores metadata under `__benchres__` (schema 1, benchres version, keys, model names) and optional
+  `base_rates`; `load_scores` reads keys from it, returns `base_rates` and `meta`, and refuses newer schemas. Without
+  metadata it keeps the 2.4.0 defaults.
+- `ClusterRobustResult.to_dict(level)` / `to_json(path)` (with the interval, p-value and verdict) and
+  `CalibrationRow.to_dict()` / `to_json(path)`.
+- New module `benchres.verdict`: `decide(family, margin=..., lower_is_better=..., n_clusters=..., with_seeds=...,
+  design_coverage=..., variants=...)` gives one verdict per comparison of a declared family. The outcome is one of
+  `better`, `equivalent`, `not worse` or `inconclusive`, with the reasons in plain words and machine-readable codes:
+  which metric favours which model, whether the joint test passed Holm (and the bar it had to meet), whether a
+  resolved gain exceeds the margin, whether it holds with the seed variance, whether the design check makes it
+  exploratory, whether it survives sensitivity variants, and, when it is not resolved, how many clusters would be
+  needed. `explain()` prints them. Metrics where lower is better (Brier score, log-loss) are oriented before the
+  same-direction rule is applied, so AUC and a loss can be co-primary.
+- `joint_holm(..., lower_is_better=[...])`: one flag per metric position. Before, an AUC and a loss on which one
+  model is better on both showed opposite signs, so the comparison came out "metric-dependent" with a joint p-value
+  of 1. The default (every metric higher-is-better) gives the 2.4.0 results, so two AUCs are unaffected.
+- `decide(..., margin={"auc": 0.02, "brier": 0.01})`: one margin per metric when their scales differ; a single number
+  still applies to every metric. The MDE is reported as what the test set "detects with 80% power", not as what it
+  "resolves", because the verdict never comes from the MDE.
+- New `joint_p_value(results, lower_is_better)`, the intersection-union p-value that `joint_holm` and `decide` share.
+- New `clusters_needed(se, df, n_clusters, target)`: the number of clusters at which the MDE of a CR2 decision falls
+  to a target difference (Table S10 of the paper).
+
 ## 2.4.0
 
+- New `tests/unit/test_invariance.py`: AUC, within-stratum AUC, Brier and loss differences do not change with the
+  order of rows or seeds or the names of clusters and strata, and swapping the models only flips the sign.
+- New `CITATION.cff`, citing the software and listing the paper separately.
+- README: the calibration example says that base rates taken from the test labels check the finished test set;
+  before training they must come from training or historical data.
 - New module `benchres.collect`, which imports no learning library:
   `seed_predictions(model, x_train, y_train, x_test, seeds)` fits one model per training seed and returns the
   `(S, n)` test predictions (an estimator instance is copied with `random_state` set to each seed; a callable or a

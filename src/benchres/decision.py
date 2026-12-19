@@ -9,7 +9,7 @@ import numpy as np
 
 from benchres.resampling import ClusterRobustResult
 
-__all__ = ["JointVerdict", "holm", "joint_holm"]
+__all__ = ["JointVerdict", "holm", "joint_holm", "joint_p_value"]
 
 
 def holm(pvalues: Sequence[float]) -> list[float]:
@@ -23,6 +23,18 @@ def holm(pvalues: Sequence[float]) -> list[float]:
         running = max(running, min(1.0, (m - rank) * p[i]))
         adj[i] = running
     return adj.tolist()
+
+
+def joint_p_value(results: Sequence[ClusterRobustResult], lower_is_better: Sequence[bool] | None = None) -> float:
+    """Joint p-value of one comparison on several co-primary metrics (intersection-union test).
+
+    ``max(p_k)`` if every estimate favours the same model once losses (``lower_is_better``) are reoriented, else 1.
+    """
+    flags = list(lower_is_better) if lower_is_better is not None else [False] * len(results)
+    if len(flags) != len(results):
+        raise ValueError(f"lower_is_better needs one flag per metric ({len(results)}), got {len(flags)}")
+    signs = {np.sign(-r.delta if low else r.delta) for r, low in zip(results, flags, strict=True)}
+    return max(r.p_value for r in results) if len(signs) == 1 and 0.0 not in signs else 1.0
 
 
 @dataclass(frozen=True)
@@ -42,15 +54,27 @@ class JointVerdict:
 
 
 def joint_holm(
-    family: Mapping[str, Sequence[ClusterRobustResult]], alpha: float = 0.05, level: float = 0.95
+    family: Mapping[str, Sequence[ClusterRobustResult]],
+    alpha: float = 0.05,
+    level: float = 0.95,
+    lower_is_better: Sequence[bool] | None = None,
 ) -> dict[str, JointVerdict]:
     """Two-metric (or k-metric) decision rule with Holm on the joint p-value within a declared family.
 
     ``family`` maps each comparison to its primary results, one per co-primary metric and in the same order for every
     comparison (e.g. ``[cluster_robust_delta(...), cluster_robust_within_delta(...)]``). The joint p-value of a
-    comparison is ``max(p_k)`` if all estimates have the same sign and 1 otherwise. If each one-sided p-value is
+    comparison is ``max(p_k)`` if all estimates favour the same model and 1 otherwise. If each one-sided p-value is
     valid, the joint test keeps the probability of a false rejection within the family at ``alpha``, whatever the
     dependence between the metrics; Holm on per-metric p-values would bound it only by ``k * alpha``.
+
+    ``lower_is_better`` holds one flag per metric position, ``True`` for a loss (Brier score, log-loss, any mean
+    loss), whose difference is negative when ``A`` is better. Without it every metric is read as higher-is-better, so
+    an AUC and a loss on which ``A`` is better on both would show opposite signs and a joint p-value of 1.
+
+    >>> from benchres.resampling import ClusterRobustResult as R
+    >>> auc_and_brier = {"A-B": [R(0.02, 1.0, 0.005, 0.005, 15.9), R(-0.01, 1.0, 0.002, 0.002, 15.9)]}
+    >>> joint_holm(auc_and_brier, lower_is_better=[False, True])["A-B"].verdict
+    'resolved'
 
     >>> from benchres.resampling import ClusterRobustResult as R
     >>> fam = {"A-B": [R(0.02, 1.0, 0.005, 0.005, 15.9), R(0.02, 1.0, 0.006, 0.006, 15.9)],
@@ -66,10 +90,9 @@ def joint_holm(
         raise ValueError("every comparison needs the same, positive number of metrics")
     p_joint, verdicts = {}, {}
     for name, rs in family.items():
-        signs = {np.sign(r.delta) for r in rs}
-        p_joint[name] = max(r.p_value for r in rs) if len(signs) == 1 and 0.0 not in signs else 1.0
+        p_joint[name] = joint_p_value(rs, lower_is_better)
         excl = [(lo > 0 or hi < 0) for lo, hi in (r.ci(level) for r in rs)]
-        if all(excl) and len(signs) == 1:
+        if all(excl) and p_joint[name] < 1.0:
             verdicts[name] = "resolved"
         elif any(excl):
             verdicts[name] = "metric-dependent"
