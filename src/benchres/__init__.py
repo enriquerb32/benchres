@@ -37,7 +37,7 @@ from benchres.calibration import (
     stratum_base_rates,
 )
 from benchres.collect import ScoreArchive, case_losses, load_scores, save_scores, seed_predictions
-from benchres.decision import JointVerdict, joint_holm
+from benchres.decision import JointVerdict, joint_holm, joint_p_value
 from benchres.power import (
     design_effect,
     hanley_mcneil_se,
@@ -95,6 +95,7 @@ __all__ = [
     "hanley_mcneil_se",
     "jackknife_delta",
     "joint_holm",
+    "joint_p_value",
     "load_scores",
     "mde",
     "mde_factor",

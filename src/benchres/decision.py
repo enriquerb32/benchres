@@ -9,7 +9,7 @@ import numpy as np
 
 from benchres.resampling import ClusterRobustResult
 
-__all__ = ["JointVerdict", "holm", "joint_holm"]
+__all__ = ["JointVerdict", "holm", "joint_holm", "joint_p_value"]
 
 
 def holm(pvalues: Sequence[float]) -> list[float]:
@@ -23,6 +23,18 @@ def holm(pvalues: Sequence[float]) -> list[float]:
         running = max(running, min(1.0, (m - rank) * p[i]))
         adj[i] = running
     return adj.tolist()
+
+
+def joint_p_value(results: Sequence[ClusterRobustResult], lower_is_better: Sequence[bool] | None = None) -> float:
+    """Joint p-value of one comparison on several co-primary metrics (intersection-union test).
+
+    ``max(p_k)`` if every estimate favours the same model once losses (``lower_is_better``) are reoriented, else 1.
+    """
+    flags = list(lower_is_better) if lower_is_better is not None else [False] * len(results)
+    if len(flags) != len(results):
+        raise ValueError(f"lower_is_better needs one flag per metric ({len(results)}), got {len(flags)}")
+    signs = {np.sign(-r.delta if low else r.delta) for r, low in zip(results, flags, strict=True)}
+    return max(r.p_value for r in results) if len(signs) == 1 and 0.0 not in signs else 1.0
 
 
 @dataclass(frozen=True)
@@ -76,18 +88,11 @@ def joint_holm(
     sizes = {len(rs) for rs in family.values()}
     if len(sizes) != 1 or 0 in sizes:
         raise ValueError("every comparison needs the same, positive number of metrics")
-    (k,) = sizes
-    if lower_is_better is None:
-        lower_is_better = [False] * k
-    if len(lower_is_better) != k:
-        raise ValueError(f"lower_is_better needs one flag per metric ({k}), got {len(lower_is_better)}")
-    orient = [-1.0 if flag else 1.0 for flag in lower_is_better]
     p_joint, verdicts = {}, {}
     for name, rs in family.items():
-        signs = {np.sign(o * r.delta) for o, r in zip(orient, rs, strict=True)}
-        p_joint[name] = max(r.p_value for r in rs) if len(signs) == 1 and 0.0 not in signs else 1.0
+        p_joint[name] = joint_p_value(rs, lower_is_better)
         excl = [(lo > 0 or hi < 0) for lo, hi in (r.ci(level) for r in rs)]
-        if all(excl) and len(signs) == 1:
+        if all(excl) and p_joint[name] < 1.0:
             verdicts[name] = "resolved"
         elif any(excl):
             verdicts[name] = "metric-dependent"

@@ -31,7 +31,7 @@ import math
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
-from benchres.decision import holm
+from benchres.decision import holm, joint_p_value
 from benchres.report import mde_t
 from benchres.resampling import ClusterRobustResult
 
@@ -41,6 +41,8 @@ Pair = tuple[str, str]
 Results = Mapping[str, ClusterRobustResult]
 
 OUTCOMES = ("better", "equivalent", "not worse", "inconclusive")
+MAX_CLUSTERS = 10_000
+"""Largest number of clusters :func:`clusters_needed` searches."""
 
 
 @dataclass(frozen=True)
@@ -96,7 +98,7 @@ def clusters_needed(
     target: float,
     alpha: float = 0.05,
     power: float = 0.80,
-    max_clusters: int = 10_000,
+    max_clusters: int = MAX_CLUSTERS,
 ) -> int | None:
     """Smallest number of clusters at which the MDE of a CR2 decision falls to ``target``.
 
@@ -147,17 +149,13 @@ class _Assessment:
         return self.excludes[0] if len(signs) == 1 and 0 not in signs else 0
 
 
-def _sign(x: float) -> int:
-    return (x > 0) - (x < 0)
-
-
 def _oriented(lo: float, hi: float, o: float) -> tuple[float, float]:
     a, b = o * lo, o * hi
     return (a, b) if a <= b else (b, a)
 
 
 def _assess(results: Results, lower: Collection[str], alpha: float) -> _Assessment:
-    names, gains, ci, cim, exc, ps = [], [], [], [], [], []
+    names, gains, ci, cim, exc = [], [], [], [], []
     for name, r in results.items():
         o = -1.0 if name in lower else 1.0
         lo, hi = _oriented(*r.ci(1 - alpha), o)
@@ -166,22 +164,21 @@ def _assess(results: Results, lower: Collection[str], alpha: float) -> _Assessme
         ci.append((lo, hi))
         cim.append(_oriented(*r.ci(1 - 2 * alpha), o))
         exc.append(1 if lo > 0 else -1 if hi < 0 else 0)
-        ps.append(r.p_value)
-    signs = {_sign(g) for g in gains}
-    p_joint = max(ps) if len(signs) == 1 and 0 not in signs else 1.0
+    p_joint = joint_p_value(list(results.values()), [name in lower for name in results])
     return _Assessment(tuple(names), tuple(gains), tuple(ci), tuple(cim), tuple(exc), p_joint)
 
 
-def _outcome(ass: _Assessment, p_holm: float, alpha: float, margin: float | None) -> tuple[str, int]:
+def _outcome(ass: _Assessment, p_holm: float, alpha: float, margins: Mapping[str, float] | None) -> tuple[str, int]:
     """Outcome and side: +1 for ``A``, -1 for ``B``, 0 for neither."""
     if ass.direction and p_holm < alpha:
         return "better", ass.direction
-    if margin is not None:
-        if all(-margin < lo and hi < margin for lo, hi in ass.ci_margin):
+    if margins is not None:
+        ci_m = [(lo, hi, margins[n]) for n, (lo, hi) in zip(ass.names, ass.ci_margin, strict=True)]
+        if all(-m < lo and hi < m for lo, hi, m in ci_m):
             return "equivalent", 0
-        if all(lo > -margin for lo, _ in ass.ci_margin):
+        if all(lo > -m for lo, _, m in ci_m):
             return "not worse", 1
-        if all(hi < margin for _, hi in ass.ci_margin):
+        if all(hi < m for _, hi, m in ci_m):
             return "not worse", -1
     return "inconclusive", 0
 
@@ -196,7 +193,7 @@ class _Evaluated:
 
 
 def _evaluate(
-    family: Mapping[Pair, Results], lower: Collection[str], alpha: float, margin: float | None
+    family: Mapping[Pair, Results], lower: Collection[str], alpha: float, margins: Mapping[str, float] | None
 ) -> dict[Pair, _Evaluated]:
     pairs = list(family)
     ass = [_assess(family[p], lower, alpha) for p in pairs]
@@ -206,7 +203,7 @@ def _evaluate(
     m = len(pairs)
     out: dict[Pair, _Evaluated] = {}
     for rank, i in enumerate(order):
-        outcome, side = _outcome(ass[i], adj[i], alpha, margin)
+        outcome, side = _outcome(ass[i], adj[i], alpha, margins)
         out[pairs[i]] = _Evaluated(ass[i], adj[i], alpha / (m - rank), outcome, side)
     return out
 
@@ -230,7 +227,7 @@ def _check_metrics(name: str, mapping: Mapping[Pair, Results], metrics: frozense
 def decide(
     family: Mapping[Pair, Results],
     *,
-    margin: float | None = None,
+    margin: float | Mapping[str, float] | None = None,
     lower_is_better: Collection[str] = (),
     alpha: float = 0.05,
     power: float = 0.80,
@@ -249,8 +246,10 @@ def decide(
         same metrics for every comparison. Holm is applied within this family; pass a family of one for a comparison
         outside any family.
     margin
-        Practically negligible difference, fixed in advance (protocol item 9). Enables ``"equivalent"`` and
-        ``"not worse"`` and says whether a resolved gain is relevant.
+        Practically negligible difference, fixed before the results are seen (protocol item 9); a margin chosen
+        afterwards makes ``"equivalent"`` and ``"not worse"`` post hoc. One number for every metric, or
+        ``{metric: margin}`` when the metrics have different scales (an AUC and a Brier score). Enables
+        ``"equivalent"`` and ``"not worse"`` and says whether a resolved gain is relevant.
     lower_is_better
         Names of the metrics where a lower value is better (losses).
     alpha, power
@@ -282,7 +281,14 @@ def decide(
     unknown = sorted(set(lower_is_better) - metrics)
     if unknown:
         raise ValueError(f"lower_is_better names unknown metrics: {unknown}")
-    if margin is not None and margin <= 0:
+    margins: dict[str, float] | None = None
+    if isinstance(margin, Mapping):
+        if set(margin) != set(metrics):
+            raise ValueError(f"margin must name every metric: expected {sorted(metrics)}, got {sorted(margin)}")
+        margins = {k: float(v) for k, v in margin.items()}
+    elif margin is not None:
+        margins = dict.fromkeys(metrics, float(margin))
+    if margins is not None and min(margins.values()) <= 0:
         raise ValueError("margin must be positive")
     if not 0 < alpha < 0.5:
         raise ValueError("alpha must lie in (0, 0.5)")
@@ -297,8 +303,18 @@ def decide(
         _check_metrics(f"variant {vname!r}", vfam, metrics)
 
     lower = frozenset(lower_is_better)
-    main = _evaluate(family, lower, alpha, margin)
-    alt = {vname: _evaluate(vfam, lower, alpha, margin) for vname, vfam in (variants or {}).items()}
+    main = _evaluate(family, lower, alpha, margins)
+    alt = {vname: _evaluate(vfam, lower, alpha, margins) for vname, vfam in (variants or {}).items()}
+    # how the margin reads in the text: one number, or one per metric
+    if margins is None:
+        m_the = m_pm = m_by = ""
+    elif len(set(margins.values())) == 1:
+        m0 = next(iter(margins.values()))
+        m_the, m_pm, m_by = f"the margin {m0:g}", f"+/-{m0:g}", f"{m0:g}"
+    else:
+        order = list(next(iter(family.values())))
+        m_the = "the margins (" + ", ".join(f"{k} {margins[k]:g}" for k in order) + ")"
+        m_pm = m_by = m_the
     m = len(family)
     pct, pct_m = f"{1 - alpha:.0%}", f"{1 - 2 * alpha:.0%}"
     out: dict[Pair, Verdict] = {}
@@ -324,7 +340,7 @@ def decide(
             verdict_txt = f"favors {favors}" if favors else "includes zero"
             reasons.append(
                 f"{metric}{tag}: {a} - {b} = {r.delta:+.4f}, {pct} interval [{lo:+.4f}, {hi:+.4f}], "
-                f"p {_fmt_p(r.p_value)} -> {verdict_txt}; resolves about {mde:.3f} or more"
+                f"p {_fmt_p(r.p_value)} -> {verdict_txt}; detects about {mde:.3f} with {power:.0%} power"
             )
 
         # 2. Superiority: why it passed or failed
@@ -374,47 +390,50 @@ def decide(
             mdes = [f"{e.mde:.3f} ({e.metric})" for e in evidence]
             reasons.append(
                 f"{'Every interval includes' if len(evidence) > 1 else 'The interval includes'} zero. This test "
-                f"set resolves differences of about {_join(mdes)} or more; smaller true differences would usually "
-                f"go undetected."
+                f"set detects true differences of about {_join(mdes)} with {power:.0%} power; smaller ones would "
+                f"usually go undetected."
             )
             codes.append(cause)
 
         # 3. Margin-based statements
         headline_extra = ""
-        if margin is not None:
+        if margins is not None:
             if ev.outcome == "better":
                 side_ci = [_oriented(lo, hi, ev.side) for lo, hi in ass.ci]
                 side_cim = [_oriented(lo, hi, ev.side) for lo, hi in ass.ci_margin]
-                if all(lo > margin for lo, _ in side_ci):
+                mvals = [margins[n] for n in ass.names]
+                if all(lo > m for (lo, _), m in zip(side_ci, mvals, strict=True)):
                     codes.append("relevant")
-                    headline_extra = f" The gain exceeds the margin {margin:g}."
-                    reasons.append(f"The gain exceeds the margin {margin:g} on {every}.")
-                elif all(hi < margin for _, hi in side_cim):
+                    headline_extra = f" The gain exceeds {m_the}."
+                    reasons.append(f"The gain exceeds {m_the} on {every}.")
+                elif all(hi < m for (_, hi), m in zip(side_cim, mvals, strict=True)):
                     codes.append("negligible")
-                    headline_extra = f" The gain is real but smaller than the margin {margin:g}."
-                    reasons.append(f"The gain is smaller than the margin {margin:g} on {every} ({pct_m} intervals).")
+                    headline_extra = f" The gain is real but smaller than {m_the}."
+                    reasons.append(f"The gain is smaller than {m_the} on {every} ({pct_m} intervals).")
                 else:
                     codes.append("relevance_unclear")
-                    headline_extra = f" The gain may be smaller than the margin {margin:g}."
-                    reasons.append(f"The intervals do not show whether the gain exceeds the margin {margin:g}.")
+                    headline_extra = f" The gain may be smaller than {m_the}."
+                    reasons.append(f"The intervals do not show whether the gain exceeds {m_the}.")
             elif ev.outcome == "equivalent":
                 codes.append("equivalent")
                 reasons.append(
-                    f"Every {pct_m} interval lies within +/-{margin:g}: any difference is smaller than the margin "
+                    f"Every {pct_m} interval lies within {m_pm}: any difference is smaller than the margin "
                     f"(two one-sided tests, not adjusted for multiplicity)."
                 )
             elif ev.outcome == "not worse":
                 codes.append("not_worse")
                 reasons.append(
-                    f"The {pct_m} intervals exclude a loss larger than {margin:g} for {winner} on {every} "
+                    f"The {pct_m} intervals exclude a loss larger than {m_by} for {winner} on {every} "
                     f"(not adjusted for multiplicity)."
                 )
             else:
                 wide = [
-                    n for n, (lo, hi) in zip(ass.names, ass.ci_margin, strict=True) if lo <= -margin or hi >= margin
+                    n
+                    for n, (lo, hi) in zip(ass.names, ass.ci_margin, strict=True)
+                    if lo <= -margins[n] or hi >= margins[n]
                 ]
                 codes.append("relevant_difference_not_excluded")
-                reasons.append(f"A difference larger than the margin {margin:g} cannot be ruled out on {_join(wide)}.")
+                reasons.append(f"A difference larger than {m_the} cannot be ruled out on {_join(wide)}.")
 
         # 4. Qualifiers
         trained_only: bool | None = None
@@ -444,21 +463,26 @@ def decide(
 
         needed: int | None = None
         if ev.outcome in ("inconclusive", "not worse") and n_clusters is not None:
-            targets = [margin] * len(evidence) if margin is not None else [abs(e.delta) for e in evidence]
+            targets = [margins[e.metric] for e in evidence] if margins else [abs(e.delta) for e in evidence]
             if all(t > 0 for t in targets):
                 ks = [
                     clusters_needed(res[e.metric].se_cr2, res[e.metric].df, n_clusters, t, alpha, power)
                     for e, t in zip(evidence, targets, strict=True)
                 ]
-                size = f"+/-{margin:g}" if margin is not None else "the size observed"
+                if margins is None:
+                    size = "a true difference of the size observed"
+                elif m_pm.startswith("+/-"):
+                    size = f"a true difference of {m_pm}"
+                else:
+                    size = f"true differences at {m_the}"
                 if all(k is not None for k in ks):
                     needed = max(k for k in ks if k is not None)
                     reasons.append(
-                        f"About {needed} clusters instead of {n_clusters} would give {power:.0%} power for a true "
-                        f"difference of {size} on {every} (assumes added clusters independent and alike)."
+                        f"About {needed} clusters instead of {n_clusters} would give {power:.0%} power for "
+                        f"{size} on {every} (assumes added clusters independent and alike)."
                     )
                 else:
-                    reasons.append(f"More than 10000 clusters would be needed for a true difference of {size}.")
+                    reasons.append(f"More than {MAX_CLUSTERS} clusters would be needed for {size}.")
                 codes.append("clusters_needed")
 
         robust: tuple[int, int] | None = None
@@ -490,10 +514,10 @@ def decide(
             headline = f"{winner} is better than {name_of[-ev.side]}."
         elif ev.outcome == "equivalent":
             note = f" ({why})" if cause != "includes_zero" else ""
-            headline = f"{a} and {b} are equivalent within +/-{margin:g}{note}."
+            headline = f"{a} and {b} are equivalent within {m_pm}{note}."
         elif ev.outcome == "not worse":
             better_txt = "whether it is better, this test set cannot tell" if cause == "includes_zero" else why
-            headline = f"{winner} is not worse than {name_of[-ev.side]} by more than {margin:g}; {better_txt}."
+            headline = f"{winner} is not worse than {name_of[-ev.side]} by more than {m_by}; {better_txt}."
         else:
             headline = f"Inconclusive: {why}."
         headline = ("[exploratory] " if exploratory else "") + headline + headline_extra + headline_robust

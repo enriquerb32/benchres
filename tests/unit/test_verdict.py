@@ -1,3 +1,8 @@
+import contextlib
+import io
+import re
+from pathlib import Path
+
 import pytest
 from scipy.stats import t
 
@@ -213,3 +218,47 @@ def test_explain_and_str():
     assert text.startswith("A vs B: A is better than B.\n  - m: A - B = +0.0200")
     assert "p < 0.001" in text and "p = 0.500" in text
     assert "\n\nC vs D: Inconclusive" in text
+
+
+def test_margin_per_metric():
+    # an AUC gain of 0.004 and a Brier gain of 0.004: negligible on the AUC scale, not on the Brier scale
+    fam = {("A", "B"): {"auc": r_se(0.004, 0.001), "brier": r_se(-0.004, 0.001)}}
+    v = one(fam, lower_is_better=["brier"], margin={"auc": 0.01, "brier": 0.002})
+    assert v.outcome == "better" and "relevance_unclear" in v.codes
+    assert "the margins (auc 0.01, brier 0.002)" in v.headline
+    v = one(fam, lower_is_better=["brier"], margin={"auc": 0.01, "brier": 0.01})
+    assert "negligible" in v.codes and "smaller than the margin 0.01" in v.headline
+    # equivalence and not-worse use each metric's own margin
+    eq = {("A", "B"): {"auc": r_se(0.001, 0.002), "brier": r_se(0.0002, 0.0002)}}
+    v = one(eq, lower_is_better=["brier"], margin={"auc": 0.01, "brier": 0.001})
+    assert v.outcome == "equivalent" and "within the margins (auc 0.01, brier 0.001)" in v.headline
+    nw = {("A", "B"): {"auc": r_se(0.01, 0.008), "brier": r_se(-0.002, 0.0015)}}
+    v = one(nw, lower_is_better=["brier"], margin={"auc": 0.01, "brier": 0.002}, n_clusters=19)
+    assert (v.outcome, v.winner) == ("not worse", "A")
+    assert "by more than the margins (auc 0.01, brier 0.002)" in v.headline
+    wide = {("A", "B"): {"auc": r_se(0.0, 0.02), "brier": r_se(0.0, 0.0001)}}
+    v = one(wide, lower_is_better=["brier"], margin={"auc": 0.01, "brier": 0.002})
+    assert "cannot be ruled out on auc." in v.reasons[-1]
+    with pytest.raises(ValueError, match="name every metric"):
+        decide(fam, margin={"auc": 0.01})
+    with pytest.raises(ValueError, match="positive"):
+        decide(fam, margin={"auc": 0.01, "brier": 0.0})
+
+
+def test_mde_wording_is_not_a_verdict():
+    v = one({("A", "B"): {"auc": r_p(0.02, 0.3)}}, power=0.9)
+    assert "detects about" in v.reasons[0] and "with 90% power" in v.reasons[0]
+    assert "resolves" not in v.reasons[0]
+
+
+def test_readme_example_output_is_current():
+    readme = Path(__file__).resolve().parents[2] / "README.md"
+    if not readme.exists():  # pragma: no cover - the sdist ships the README, a bare checkout of tests may not
+        pytest.skip("README.md not found")
+    section = readme.read_text(encoding="utf-8").split("## A verdict in plain words")[1]
+    code = re.search(r"```python\n(.*?)```", section, re.S).group(1)
+    shown = re.search(r"```text\n(.*?)```", section, re.S).group(1).rstrip("\n")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        exec(code, {})
+    assert buf.getvalue().rstrip("\n") == shown

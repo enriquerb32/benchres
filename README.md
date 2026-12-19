@@ -15,6 +15,7 @@ From the predicted probabilities of each model and training seed, the labels and
 - intervals that add the variance across training seeds;
 - the minimum detectable difference (MDE) of the test set, also before any model is trained;
 - Holm correction on the joint $p$-value of two co-primary metrics (`joint_holm`);
+- one verdict per comparison in plain words, `better`, `equivalent`, `not worse` or `inconclusive`, with its reasons and the clusters a test set would need (`decide`);
 - a simulated check of interval coverage on your own test design (`calibrate_design`);
 - helpers that collect per-seed predictions from any scikit-learn-style estimator and per-case losses (`seed_predictions`, `case_losses`, `save_scores`).
 
@@ -89,33 +90,41 @@ Results also come as data: `ClusterRobustResult` and `CalibrationRow` have `to_d
 
 ## A verdict in plain words
 
-`decide` states one outcome per comparison (`better`, `equivalent`, `not worse` or `inconclusive`) and why, from
-the CR2 results of every co-primary metric:
+`decide` states one outcome per comparison of a declared family (`better`, `equivalent`, `not worse` or
+`inconclusive`), the reasons in plain words, machine-readable codes for CI checks or dashboards, and, when nothing
+is resolved, how many clusters would be needed. Superiority needs every co-primary metric to favour the same model
+and the joint test to pass Holm; equivalence and non-inferiority use margins that you fix before seeing the results,
+one per metric if their scales differ. Losses are declared in `lower_is_better`.
 
 ```python
-from benchres import cluster_robust_delta, cluster_robust_within_delta, decide, explain
+from benchres import cluster_robust_brier_delta, cluster_robust_delta, cluster_robust_within_delta, decide, explain
+from benchres.demo import make_data
 
-y, years, stations = z["y"], z["years"], z["stations"]  # z = np.load("scores.npz"), as above
-family = {
-    (a, b): {"pooled": cluster_robust_delta(y, z[a], z[b], years),
-             "within": cluster_robust_within_delta(y, z[a], z[b], stations, years)}
-    for a, b in [("RF", "XGBoost"), ("RF", "LSTM"), ("XGBoost", "LSTM")]
-}
-print(explain(decide(family, margin=0.01, n_clusters=19)))
+d = make_data(0)  # the synthetic benchmark of python -m benchres.demo
+y, years, stations = d["y"], d["years"], d["stations"]
+family = {("A", "B"): {
+    "auc": cluster_robust_delta(y, d["A"], d["B"], years),
+    "within": cluster_robust_within_delta(y, d["A"], d["B"], stations, years),
+    "brier": cluster_robust_brier_delta(y, d["A"], d["B"], years),
+}}
+margins = {"auc": 0.02, "within": 0.02, "brier": 0.01}  # fixed before looking at the results
+print(explain(decide(family, margin=margins, lower_is_better=["brier"], n_clusters=16)))
 ```
 
 ```text
-RF vs XGBoost: RF is not worse than XGBoost by more than 0.01; RF leads, but not after correcting for 3 comparisons.
-  - pooled: RF - XGBoost = +0.0162, 95% interval [+0.0092, +0.0232], p < 0.001 -> favors RF; resolves about 0.010 or more
-  - within: RF - XGBoost = +0.0147, 95% interval [+0.0028, +0.0267], p = 0.019 -> favors RF; resolves about 0.017 or more
-  - RF leads on every metric (joint p = 0.019), but with 3 comparisons in the family this one needs p < 0.0167 (Holm-adjusted p = 0.057).
-  - The 90% intervals exclude a loss larger than 0.01 for RF on every metric (not adjusted for multiplicity).
-  - About 50 clusters instead of 19 would give 80% power for a true difference of +/-0.01 on every metric (assumes added clusters independent and alike).
+A vs B: A is not worse than B by more than the margins (auc 0.02, within 0.02, brier 0.01); whether it is better, this test set cannot tell.
+  - auc: A - B = +0.0483, 95% interval [-0.0178, +0.1143], p = 0.140 -> includes zero; detects about 0.093 with 80% power
+  - within: A - B = +0.0458, 95% interval [-0.0171, +0.1087], p = 0.142 -> includes zero; detects about 0.089 with 80% power
+  - brier (lower is better): A - B = -0.0155, 95% interval [-0.0403, +0.0093], p = 0.204 -> includes zero; detects about 0.035 with 80% power
+  - Every interval includes zero. This test set detects true differences of about 0.093 (auc), 0.089 (within) and 0.035 (brier) with 80% power; smaller ones would usually go undetected.
+  - The 90% intervals exclude a loss larger than the margins (auc 0.02, within 0.02, brier 0.01) for A on every metric (not adjusted for multiplicity).
+  - About 304 clusters instead of 16 would give 80% power for true differences at the margins (auc 0.02, within 0.02, brier 0.01) on every metric (assumes added clusters independent and alike).
 ```
 
 `with_seeds` limits a `better` verdict to the trained models when the interval with the seed variance includes
 zero, `design_coverage` (from `calibrate_design`) marks it exploratory below 93 % coverage, and `variants` (for
-example blocks of consecutive clusters) says whether it is robust. Declare losses in `lower_is_better`.
+example blocks of consecutive clusters) says whether it is robust. Equivalence and non-inferiority are not adjusted
+for multiplicity.
 
 ## From scikit-learn, and for any mean of per-case losses
 

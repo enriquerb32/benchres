@@ -27,6 +27,10 @@ Every 2.4.0 function returns the same numbers by default.
 - `joint_holm(..., lower_is_better=[...])`: one flag per metric position. Before, an AUC and a loss on which one
   model is better on both showed opposite signs, so the comparison came out "metric-dependent" with a joint p-value
   of 1. The default (every metric higher-is-better) gives the 2.4.0 results, so two AUCs are unaffected.
+- `decide(..., margin={"auc": 0.02, "brier": 0.01})`: one margin per metric when their scales differ; a single number
+  still applies to every metric. The MDE is reported as what the test set "detects with 80% power", not as what it
+  "resolves", because the verdict never comes from the MDE.
+- New `joint_p_value(results, lower_is_better)`, the intersection-union p-value that `joint_holm` and `decide` share.
 - New `clusters_needed(se, df, n_clusters, target)`: the number of clusters at which the MDE of a CR2 decision falls
   to a target difference (Table S10 of the paper).
 

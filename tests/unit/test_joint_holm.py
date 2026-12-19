@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from benchres import ClusterRobustResult, joint_holm
+from benchres import ClusterRobustResult, joint_holm, joint_p_value
 
 
 def _r(delta: float, se: float, df: float = 15.9) -> ClusterRobustResult:
@@ -61,3 +61,11 @@ def test_loss_metric_is_oriented() -> None:
 def test_rejects_malformed_families(fam: dict[str, list[ClusterRobustResult]]) -> None:
     with pytest.raises(ValueError):
         joint_holm(fam)
+
+
+def test_joint_p_value_alone() -> None:
+    rs = [_r(0.03, 0.005), _r(-0.01, 0.002)]
+    assert joint_p_value(rs) == 1.0
+    assert joint_p_value(rs, [False, True]) == max(r.p_value for r in rs)
+    with pytest.raises(ValueError, match="one flag per metric"):
+        joint_p_value(rs, [True])
