@@ -61,6 +61,7 @@ from benchres.resampling import (
     with_seed_variance,
     within_auc,
 )
+from benchres.verdict import MetricEvidence, Verdict, clusters_needed, decide, explain
 
 __all__ = [
     "CalibrationRow",
@@ -68,9 +69,11 @@ __all__ = [
     "DeLongComponents",
     "JackknifeResult",
     "JointVerdict",
+    "MetricEvidence",
     "PairedTest",
     "Scenario",
     "ScoreArchive",
+    "Verdict",
     "__version__",
     "bell_mccaffrey_df",
     "calibrate_design",
@@ -81,11 +84,14 @@ __all__ = [
     "cluster_robust_delta",
     "cluster_robust_loss_delta",
     "cluster_robust_within_delta",
+    "clusters_needed",
     "coverage_table",
+    "decide",
     "default_scenarios",
     "delong_components",
     "delong_covariance",
     "design_effect",
+    "explain",
     "hanley_mcneil_se",
     "jackknife_delta",
     "joint_holm",

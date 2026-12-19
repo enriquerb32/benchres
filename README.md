@@ -87,6 +87,36 @@ With `--calibrate` the command says where the base rates came from. Without othe
 
 Results also come as data: `ClusterRobustResult` and `CalibrationRow` have `to_dict()` and `to_json(path)`.
 
+## A verdict in plain words
+
+`decide` states one outcome per comparison (`better`, `equivalent`, `not worse` or `inconclusive`) and why, from
+the CR2 results of every co-primary metric:
+
+```python
+from benchres import cluster_robust_delta, cluster_robust_within_delta, decide, explain
+
+y, years, stations = z["y"], z["years"], z["stations"]  # z = np.load("scores.npz"), as above
+family = {
+    (a, b): {"pooled": cluster_robust_delta(y, z[a], z[b], years),
+             "within": cluster_robust_within_delta(y, z[a], z[b], stations, years)}
+    for a, b in [("RF", "XGBoost"), ("RF", "LSTM"), ("XGBoost", "LSTM")]
+}
+print(explain(decide(family, margin=0.01, n_clusters=19)))
+```
+
+```text
+RF vs XGBoost: RF is not worse than XGBoost by more than 0.01; RF leads, but not after correcting for 3 comparisons.
+  - pooled: RF - XGBoost = +0.0162, 95% interval [+0.0092, +0.0232], p < 0.001 -> favors RF; resolves about 0.010 or more
+  - within: RF - XGBoost = +0.0147, 95% interval [+0.0028, +0.0267], p = 0.019 -> favors RF; resolves about 0.017 or more
+  - RF leads on every metric (joint p = 0.019), but with 3 comparisons in the family this one needs p < 0.0167 (Holm-adjusted p = 0.057).
+  - The 90% intervals exclude a loss larger than 0.01 for RF on every metric (not adjusted for multiplicity).
+  - About 50 clusters instead of 19 would give 80% power for a true difference of +/-0.01 on every metric (assumes added clusters independent and alike).
+```
+
+`with_seeds` limits a `better` verdict to the trained models when the interval with the seed variance includes
+zero, `design_coverage` (from `calibrate_design`) marks it exploratory below 93 % coverage, and `variants` (for
+example blocks of consecutive clusters) says whether it is robust. Declare losses in `lower_is_better`.
+
 ## From scikit-learn, and for any mean of per-case losses
 
 `seed_predictions` fits one model per training seed and returns its test predictions in the layout above. It takes any estimator with the scikit-learn interface (scikit-learn, XGBoost, LightGBM, skorch for PyTorch), or a function `seed -> estimator`, and imports no learning library itself. `case_losses` turns predictions into per-case losses, so any metric that is a mean of them gets a CR2 interval: mean squared or absolute error, log-loss, the Brier score or the accuracy (through the 0-1 loss).

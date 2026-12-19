@@ -1,0 +1,215 @@
+import pytest
+from scipy.stats import t
+
+from benchres import decide, explain
+from benchres.resampling import ClusterRobustResult
+from benchres.verdict import OUTCOMES, clusters_needed
+
+DF = 30.0
+
+
+def r_p(delta: float, p: float, df: float = DF) -> ClusterRobustResult:
+    """A CR2 result with difference ``delta`` and two-sided p-value ``p``."""
+    se = abs(delta) / t.ppf(1 - p / 2, df)
+    return ClusterRobustResult(delta, se, se, se, df)
+
+
+def r_se(delta: float, se: float, df: float = DF) -> ClusterRobustResult:
+    return ClusterRobustResult(delta, se, se, se, df)
+
+
+def one(family, **kw):
+    (v,) = decide(family, **kw).values()
+    return v
+
+
+# ------------------------------------------------------------------ clusters_needed
+
+
+def test_clusters_needed_matches_paper_table_s10():
+    # RF - LSTM, pooled AUC: CR2 interval [-0.0014, +0.0375] with nu = 15.9; the paper reports 34 years for 0.02
+    se = 0.0389 / (2 * t.ppf(0.975, 15.9))
+    assert clusters_needed(se, 15.9, 19, 0.02) == 34
+    assert clusters_needed(se, 15.9, 19, 1.0) == 2
+
+
+def test_clusters_needed_cap_and_errors():
+    assert clusters_needed(0.01, 15.9, 19, 0.001, max_clusters=50) is None
+    with pytest.raises(ValueError, match="n_clusters"):
+        clusters_needed(0.01, 15.9, 1, 0.02)
+    with pytest.raises(ValueError, match="positive"):
+        clusters_needed(0.0, 15.9, 19, 0.02)
+    with pytest.raises(ValueError, match="max_clusters"):
+        clusters_needed(0.01, 15.9, 19, 0.02, max_clusters=1)
+
+
+# ------------------------------------------------------------------ validation
+
+
+@pytest.mark.parametrize(
+    ("family", "kw", "match"),
+    [
+        ({}, {}, "at least one"),
+        ({("A", "B"): {}}, {}, "same, non-empty"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}, ("A", "C"): {"k": r_p(0.1, 0.01)}}, {}, "same, non-empty"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"lower_is_better": ["brier"]}, "unknown metrics"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"margin": 0.0}, "margin"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"alpha": 0.5}, "alpha"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"with_seeds": {("A", "C"): {"m": r_p(0.1, 0.01)}}}, "not in the family"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"with_seeds": {("A", "B"): {"k": r_p(0.1, 0.01)}}}, "with_seeds"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"variants": {"v": {("A", "C"): {"m": r_p(0.1, 0.01)}}}}, "same comp"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"variants": {"v": {("A", "B"): {"k": r_p(0.1, 0.01)}}}}, "variant"),
+    ],
+)
+def test_validation(family, kw, match):
+    with pytest.raises(ValueError, match=match):
+        decide(family, **kw)
+
+
+# ------------------------------------------------------------------ outcomes
+
+
+def test_better_single_comparison_single_metric():
+    v = one({("A", "B"): {"auc": r_p(0.03, 0.001)}})
+    assert (v.outcome, v.winner, v.family_size) == ("better", "A", 1)
+    assert v.headline == "A is better than B."
+    assert "single comparison" in v.reasons[1] and "leads on auc" in v.reasons[1]
+    assert v.codes == ("resolved",)
+    assert v.trained_models_only is None and v.clusters_needed is None and v.robust is None
+    assert v.metrics[0].favors == "A" and v.metrics[0].lower_is_better is False
+    assert v.outcome in OUTCOMES
+
+
+def test_better_for_b_with_a_loss_metric():
+    # A has the larger loss (positive difference of losses) and the lower AUC: B is better on both
+    fam = {("A", "B"): {"auc": r_p(-0.02, 0.001), "logloss": r_p(0.05, 0.002)}}
+    v = one(fam, lower_is_better=["logloss"])
+    assert (v.outcome, v.winner) == ("better", "B")
+    assert "logloss (lower is better)" in v.reasons[1]
+    assert [m.favors for m in v.metrics] == ["B", "B"]
+    # without declaring the orientation, the metrics would look discordant
+    assert one(fam).outcome == "inconclusive"
+    assert "metrics_disagree" in one(fam).codes
+    assert one(fam).headline == "Inconclusive: the metrics favor different models."
+
+
+@pytest.mark.parametrize(
+    ("delta", "se", "code", "text"),
+    [
+        (0.05, 0.005, "relevant", "exceeds the margin"),
+        (0.004, 0.001, "negligible", "real but smaller than the margin"),
+        (0.012, 0.002, "relevance_unclear", "may be smaller than the margin"),
+    ],
+)
+def test_better_relevance_against_margin(delta, se, code, text):
+    fam = {("A", "B"): {"auc": r_se(delta, se)}, ("A", "C"): {"auc": r_p(0.001, 0.9)}}
+    v = decide(fam, margin=0.01)[("A", "B")]
+    assert v.outcome == "better"
+    assert code in v.codes and text in v.headline
+    assert "passes the correction for 2 comparisons" in v.reasons[1]
+
+
+def test_seed_variance_qualifier():
+    fam = {("A", "B"): {"p": r_p(0.03, 0.001), "w": r_p(0.03, 0.001)}}
+    wide = {("A", "B"): {"p": r_p(0.03, 0.001), "w": r_p(0.03, 0.2)}}
+    narrow = {("A", "B"): {"p": r_p(0.03, 0.001), "w": r_p(0.03, 0.01)}}
+    v = one(fam, with_seeds=wide)
+    assert v.trained_models_only is True and "seed_variance" in v.codes
+    assert "interval of w includes zero" in v.reasons[-1]
+    v = one(fam, with_seeds=narrow)
+    assert v.trained_models_only is False and "procedure" in v.codes
+    # seeds only for another comparison: no qualifier
+    fam2 = {**fam, ("A", "C"): {"p": r_p(0.03, 0.001), "w": r_p(0.03, 0.001)}}
+    assert decide(fam2, with_seeds=narrow)[("A", "C")].trained_models_only is None
+
+
+def test_multiplicity_and_holm_blocked():
+    fam = {
+        ("A", "B"): {"m": r_p(0.02, 0.019)},
+        ("A", "C"): {"m": r_p(0.01, 0.5)},
+        ("A", "D"): {"m": r_p(0.01, 0.6)},
+    }
+    v = decide(fam)[("A", "B")]
+    assert (v.outcome, v.winner) == ("inconclusive", None)
+    assert "multiplicity" in v.codes
+    assert "needs p < 0.0167" in v.reasons[1]
+    assert v.headline == "Inconclusive: A leads, but not after correcting for 3 comparisons."
+    assert v.p_holm == pytest.approx(0.057)
+
+    fam = {("A", "B"): {"m": r_p(0.02, 0.03)}, ("A", "C"): {"m": r_p(0.02, 0.04)}}
+    out = decide(fam)
+    assert "multiplicity" in out[("A", "B")].codes
+    blocked = out[("A", "C")]
+    assert "holm_blocked" in blocked.codes and "Holm stops earlier" in blocked.reasons[1]
+
+
+def test_metric_dependent_and_includes_zero():
+    fam = {("A", "B"): {"pooled": r_p(0.02, 0.01), "within": r_p(0.02, 0.2), "brier": r_p(0.01, 0.4)}}
+    v = one(fam, n_clusters=19)
+    assert "metric_dependent" in v.codes
+    assert v.headline == "Inconclusive: A leads on pooled only."
+    assert "interval of within and brier includes zero" in v.reasons[3]
+    assert v.clusters_needed is not None and "the size observed" in v.reasons[-1]
+
+    v = one({("A", "B"): {"auc": r_p(0.02, 0.3)}})
+    assert v.codes == ("includes_zero",) and v.reasons[1].startswith("The interval includes zero.")
+    assert v.headline == "Inconclusive: this test set cannot tell A and B apart."
+    assert v.clusters_needed is None  # no n_clusters given
+
+
+def test_clusters_needed_edge_cases():
+    # a difference of exactly zero and no margin: no target to plan for
+    v = one({("A", "B"): {"auc": r_se(0.0, 0.01)}}, n_clusters=19)
+    assert v.p_joint == 1.0 and v.clusters_needed is None and "clusters_needed" not in v.codes
+    # a target out of reach
+    v = one({("A", "B"): {"auc": r_se(1e-6, 0.05)}}, n_clusters=19)
+    assert v.clusters_needed is None and "More than 10000 clusters" in v.reasons[-1]
+
+
+def test_equivalent():
+    v = one({("A", "B"): {"p": r_se(0.001, 0.002), "w": r_se(-0.001, 0.002)}}, margin=0.01)
+    assert (v.outcome, v.winner) == ("equivalent", None)
+    assert v.headline == "A and B are equivalent within +/-0.01."
+    assert "equivalent" in v.codes and "clusters_needed" not in v.codes
+    v = one({("A", "B"): {"p": r_se(-0.0015, 0.0005), "w": r_se(-0.0007, 0.0005)}}, margin=0.01)
+    assert v.headline == "A and B are equivalent within +/-0.01 (B leads on p only)."
+
+
+def test_not_worse_both_sides():
+    v = one({("A", "B"): {"auc": r_se(0.015, 0.008)}}, margin=0.01, n_clusters=19)
+    assert (v.outcome, v.winner) == ("not worse", "A")
+    assert v.headline == "A is not worse than B by more than 0.01; whether it is better, this test set cannot tell."
+    assert "not_worse" in v.codes and v.clusters_needed is not None and "+/-0.01" in v.reasons[-1]
+    v = one({("A", "B"): {"auc": r_se(-0.015, 0.008)}}, margin=0.01)
+    assert (v.outcome, v.winner) == ("not worse", "B")
+    fam = {("A", "B"): {"m": r_p(0.02, 0.03)}, ("A", "C"): {"m": r_p(0.01, 0.5)}}
+    v = decide(fam, margin=0.01)[("A", "B")]
+    assert v.headline.endswith("; A leads, but not after correcting for 2 comparisons.")
+
+
+def test_inconclusive_with_margin_and_exploratory():
+    v = one({("A", "B"): {"p": r_se(0.0, 0.02), "w": r_se(0.0, 0.002)}}, margin=0.01, design_coverage=0.88)
+    assert v.outcome == "inconclusive" and v.exploratory
+    assert "cannot be ruled out on p." in v.reasons[3]
+    assert v.headline.startswith("[exploratory] Inconclusive")
+    assert "exploratory" in v.codes
+    assert not one({("A", "B"): {"p": r_se(0.0, 0.02)}}, design_coverage=0.95).exploratory
+
+
+def test_variants_robust_and_fragile():
+    fam = {("A", "B"): {"m": r_p(0.02, 0.001)}}
+    same = {("A", "B"): {"m": r_p(0.02, 0.004)}}
+    weak = {("A", "B"): {"m": r_p(0.02, 0.2)}}
+    v = one(fam, variants={"2-week": same, "4-week": same})
+    assert v.robust == (2, 2) and "robust" in v.codes
+    v = one(fam, variants={"2-week": same, "4-week": weak})
+    assert v.robust == (1, 2) and "fragile" in v.codes
+    assert v.headline == "A is better than B. Not robust: changes under 4-week."
+
+
+def test_explain_and_str():
+    fam = {("A", "B"): {"m": r_p(0.02, 0.0001)}, ("C", "D"): {"m": r_p(0.02, 0.5)}}
+    text = explain(decide(fam))
+    assert text.startswith("A vs B: A is better than B.\n  - m: A - B = +0.0200")
+    assert "p < 0.001" in text and "p = 0.500" in text
+    assert "\n\nC vs D: Inconclusive" in text

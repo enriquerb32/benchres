@@ -2,7 +2,7 @@
 
 ## 2.5.0
 
-Workflow only: every 2.4.0 function returns the same numbers.
+Every 2.4.0 function returns the same numbers by default.
 
 - New `python -m benchres.demo [--save scores.npz]`: a synthetic grouped benchmark analysed end to end, with base
   rates known before training, so that a first analysis needs no data.
@@ -16,6 +16,16 @@ Workflow only: every 2.4.0 function returns the same numbers.
   metadata it keeps the 2.4.0 defaults.
 - `ClusterRobustResult.to_dict(level)` / `to_json(path)` (with the interval, p-value and verdict) and
   `CalibrationRow.to_dict()` / `to_json(path)`.
+- New module `benchres.verdict`: `decide(family, margin=..., lower_is_better=..., n_clusters=..., with_seeds=...,
+  design_coverage=..., variants=...)` gives one verdict per comparison of a declared family. The outcome is one of
+  `better`, `equivalent`, `not worse` or `inconclusive`, with the reasons in plain words and machine-readable codes:
+  which metric favours which model, whether the joint test passed Holm (and the bar it had to meet), whether a
+  resolved gain exceeds the margin, whether it holds with the seed variance, whether the design check makes it
+  exploratory, whether it survives sensitivity variants, and, when it is not resolved, how many clusters would be
+  needed. `explain()` prints them. Metrics where lower is better (Brier score, log-loss) are oriented before the
+  same-direction rule is applied, so AUC and a loss can be co-primary.
+- New `clusters_needed(se, df, n_clusters, target)`: the number of clusters at which the MDE of a CR2 decision falls
+  to a target difference (Table S10 of the paper).
 
 ## 2.4.0
 
