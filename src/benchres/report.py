@@ -28,9 +28,22 @@ by :func:`benchres.save_scores` also names its keys, so ``--clusters`` and ``--s
         --family RF:LSTM --family RF:QNN --shared QTL:LSTM --deltas 0.01 0.02 --n-target 2100 --out report.json
     python -m benchres.report scores.npz --pair RF:LSTM --metric auc --metric log --calibrate
 
-``--metric`` adds the CR2 interval of any mean of per-case losses; ``--calibrate`` adds the simulated coverage of the
-intervals on this test design (item 3), and says whether its base rates came from the test labels (a diagnostic) or
-were supplied with ``--base-rates`` or ``save_scores(base_rates=...)``.
+``--metric`` adds the CR2 interval of any mean of per-case losses or, with strata, of the within-stratum AUC;
+``--calibrate`` adds the simulated coverage of the intervals on this test design (item 3), and says whether its base
+rates came from the test labels (a diagnostic) or were supplied with ``--base-rates`` or
+``save_scores(base_rates=...)``.
+
+The scores can also come from a table in long format (``.csv``, ``.tsv``, ``.parquet``) or a NetCDF/Zarr dataset; see
+:mod:`benchres.tables`. ``--column ROLE=NAME`` renames a column.
+
+``--decide`` states each verdict in plain words with :func:`benchres.decide`, taking the ``--metric`` list as the
+co-primary metrics and the ``--family`` pairs as one Holm family (other pairs are decided alone). ``--fail-unless
+better`` (or ``relevant``, ``not-worse``) makes the command a gate, for instance in continuous integration: it exits
+with status 1 unless the first model of every pair passes. A gate is a test, so fix the pairs, metrics and margins
+before the evaluation, and count every candidate that was evaluated against the same test set::
+
+    python -m benchres.report preds.csv --pair NEW:PROD --metric auc --metric log --margin auc=0.01 \
+        --margin log=0.005 --fail-unless relevant --out verdict.json
 """
 
 from __future__ import annotations
@@ -49,7 +62,7 @@ from benchres._io import dump_json
 from benchres._version import __version__
 from benchres.auc import paired_delong, rank_auc
 from benchres.calibration import calibrate_design, coverage_table, stratum_base_rates
-from benchres.collect import _LOSSES, ScoreArchive, case_losses, load_scores
+from benchres.collect import _LOSSES, ScoreArchive, case_losses
 from benchres.decision import holm as holm  # re-exported: report.holm predates benchres.decision
 from benchres.power import mde
 from benchres.power import mde_t as mde_t  # re-exported: report.mde_t predates benchres.power.mde_t
@@ -58,9 +71,13 @@ from benchres.resampling import (
     cluster_bootstrap_delta,
     cluster_robust_delta,
     cluster_robust_loss_delta,
+    cluster_robust_within_delta,
     percentile_ci,
     with_seed_variance,
+    within_auc,
 )
+from benchres.tables import read_scores
+from benchres.verdict import Verdict, decide
 
 Pair = tuple[str, str]
 
@@ -306,17 +323,128 @@ def _loss_comparisons(
         for m in (a_name, b_name):
             if m not in models:
                 raise KeyError(f"model {m!r} not in scores")
-        res = cluster_robust_loss_delta(
-            case_losses(arc.y, models[a_name], loss), case_losses(arc.y, models[b_name], loss), arc.clusters
-        )
+        res = _metric_result(arc, models[a_name], models[b_name], loss)
         out[f"{a_name}-{b_name}"] = res.to_dict(level)
+    return out
+
+
+def _metric_result(arc: ScoreArchive, sa: Any, sb: Any, metric: str) -> ClusterRobustResult:
+    """CR2 result of ``A - B`` on one metric: ``auc``, ``within`` (within-stratum AUC) or a per-case loss."""
+    if metric == "auc":
+        return cluster_robust_delta(arc.y, sa, sb, arc.clusters)
+    if metric == "within":
+        return cluster_robust_within_delta(arc.y, sa, sb, arc.strata, arc.clusters)
+    return cluster_robust_loss_delta(case_losses(arc.y, sa, metric), case_losses(arc.y, sb, metric), arc.clusters)
+
+
+def _per_seed(arc: ScoreArchive, s: Any, metric: str) -> NDArray[np.float64]:
+    """Return the metric of each seed of one model, for the seed variance."""
+    if metric == "auc":
+        return rank_auc(arc.y, s)
+    if metric == "within":
+        return within_auc(arc.y, s, arc.strata)
+    return np.asarray(case_losses(arc.y, s, metric).mean(axis=1), dtype=np.float64)
+
+
+def _per_metric_arg(name: str, values: list[str] | None) -> float | dict[str, float] | None:
+    """``--margin 0.01`` (every metric) or ``--margin auc=0.01 --margin log=0.005`` (one per metric)."""
+    if not values:
+        return None
+    if len(values) == 1 and "=" not in values[0]:
+        return _number(name, values[0])
+    out: dict[str, float] = {}
+    for v in values:
+        metric, sep, num = v.partition("=")
+        if not sep:
+            raise SystemExit(f"--{name}: give one number, or METRIC=VALUE for every metric; got {values}")
+        out[metric] = _number(name, num)
+    return out
+
+
+def _number(name: str, text: str) -> float:
+    try:
+        return float(text)
+    except ValueError:
+        raise SystemExit(f"--{name}: {text!r} is not a number") from None
+
+
+_GATES = ("better", "relevant", "not-worse")
+
+
+def _passes(v: Verdict, rule: str) -> bool:
+    """Whether the first model of the pair passes the gate ``rule``.
+
+    For ``not-worse``, equivalence within the margin also passes: its intervals exclude a loss larger than the margin.
+    """
+    if rule == "not-worse" and v.outcome == "equivalent":
+        return True
+    if v.winner != v.a:
+        return False
+    if rule == "not-worse":
+        return v.outcome in ("better", "not worse")
+    return v.outcome == "better" and (rule == "better" or "relevant" in v.codes)
+
+
+def _decide_all(
+    arc: ScoreArchive,
+    models: Mapping[str, Any],
+    a: argparse.Namespace,
+    metrics: list[str],
+    design_coverage: float | None,
+) -> dict[Pair, Verdict]:
+    """Verdicts of :func:`benchres.decide` for every pair: the declared family together, every other pair alone."""
+    margin = _per_metric_arg("margin", a.margin)
+    plan_for = _per_metric_arg("plan-for", a.plan_for)
+    non_inferiority = a.non_inferiority or a.fail_unless == "not-worse"
+    if a.fail_unless in ("relevant", "not-worse") and margin is None:
+        raise SystemExit(f"--fail-unless {a.fail_unless} needs --margin")
+    fixed, shared = set(a.deterministic), {frozenset(p) for p in a.shared}
+    results: dict[Pair, dict[str, ClusterRobustResult]] = {}
+    seeded: dict[Pair, dict[str, ClusterRobustResult]] = {}
+    for pair in a.pair:
+        sa, sb = models[pair[0]], models[pair[1]]
+        results[pair] = {m: _metric_result(arc, sa, sb, m) for m in metrics}
+        runs = [None if name in fixed else np.atleast_2d(models[name]).shape[0] for name in pair]
+        if frozenset(pair) not in shared and all(r is None or r >= 2 for r in runs):
+            seeded[pair] = {
+                m: with_seed_variance(
+                    results[pair][m],
+                    None if pair[0] in fixed else _per_seed(arc, sa, m),
+                    None if pair[1] in fixed else _per_seed(arc, sb, m),
+                )
+                for m in metrics
+            }
+    family = [p for p in a.pair if p in set(a.family)]
+    groups = ([family] if family else []) + [[p] for p in a.pair if p not in family]
+    lower = [m for m in metrics if m not in ("auc", "within")]
+    n_clusters = int(np.unique(arc.clusters).size)
+    out: dict[Pair, Verdict] = {}
+    for group in groups:
+        out.update(
+            decide(
+                {p: results[p] for p in group},
+                margin=margin,
+                non_inferiority=non_inferiority,
+                plan_for=plan_for,
+                lower_is_better=lower,
+                alpha=a.alpha,
+                power=a.power,
+                n_clusters=n_clusters,
+                with_seeds={p: seeded[p] for p in group if p in seeded},
+                design_coverage=design_coverage,
+            )
+        )
     return out
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Command-line entry point: read an archive of scores, print the report and optionally write it as JSON."""
     ap = argparse.ArgumentParser(prog="python -m benchres.report", description=__doc__.split("\n\n")[0])
-    ap.add_argument("npz", help="archive with labels, cluster labels and one (S, n) score array per model")
+    ap.add_argument(
+        "npz",
+        help="scores: a .npz archive with labels, cluster labels and one (S, n) array per model, or a long table "
+        "(.csv, .tsv, .parquet) or NetCDF/Zarr dataset (see benchres.tables)",
+    )
     ap.add_argument("--labels", default=None, help="key of the labels (default: from the archive, else y)")
     ap.add_argument(
         "--clusters", default=None, help="key of the cluster labels, e.g. test years (default: from the archive)"
@@ -325,6 +453,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--strata",
         default=None,
         help="key of the strata, e.g. stations; never read as a model (default: from the archive)",
+    )
+    ap.add_argument(
+        "--column",
+        action="append",
+        default=[],
+        metavar="ROLE=NAME",
+        help="for a table: the column of a role (case, cluster, label, model, seed, score), repeatable",
     )
     ap.add_argument("--pair", type=_pair, action="append", required=True, help="A:B, repeatable")
     ap.add_argument("--shared", type=_pair, action="append", default=[], help="pairs that share a fitted component")
@@ -341,10 +476,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument(
         "--metric",
         action="append",
-        choices=("auc", *_LOSSES),
+        choices=("auc", "within", *_LOSSES),
         default=None,
-        help="auc (default) or a per-case loss (squared, absolute, log, zero_one), repeatable; Holm, seeds and MDE "
-        "are given for the AUC",
+        help="auc (default), within (within-stratum AUC, needs strata) or a per-case loss (squared, absolute, log, "
+        "zero_one), repeatable; Holm, seeds and MDE of the report are given for the AUC; --decide uses them all",
     )
     ap.add_argument(
         "--calibrate", action="store_true", help="also simulate the coverage of the intervals on this design (item 3)"
@@ -357,9 +492,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ap.add_argument("--ordered", action="store_true", help="for --calibrate: consecutive cluster labels (adds AR(1))")
     ap.add_argument("--reps", type=int, default=1000, help="for --calibrate: simulated test sets per row")
+    ap.add_argument(
+        "--decide", action="store_true", help="state each verdict in plain words (benchres.decide), metrics co-primary"
+    )
+    ap.add_argument(
+        "--margin", action="append", default=None, help="for --decide: practical margin, VALUE or METRIC=VALUE"
+    )
+    ap.add_argument(
+        "--plan-for",
+        action="append",
+        default=None,
+        help="for --decide: difference to plan the number of clusters for, VALUE or METRIC=VALUE",
+    )
+    ap.add_argument("--non-inferiority", action="store_true", help="for --decide: test 'not worse' within the margin")
+    ap.add_argument(
+        "--fail-unless",
+        choices=_GATES,
+        default=None,
+        help="gate (implies --decide): exit with status 1 unless the first model of every pair is better, better by "
+        "more than the margin (relevant), or not worse than the second by more than the margin (not-worse)",
+    )
     ap.add_argument("--out", default=None, help="write the report as JSON")
     a = ap.parse_args(argv)
-    arc = load_scores(a.npz, labels_key=a.labels, clusters_key=a.clusters, strata_key=a.strata)
+    columns = {}
+    for item in a.column:
+        role, sep, name = item.partition("=")
+        if not sep or not name:
+            raise SystemExit(f"--column: expected ROLE=NAME, got {item!r}")
+        columns[role] = name
+    arc = read_scores(a.npz, labels_key=a.labels, clusters_key=a.clusters, strata_key=a.strata, columns=columns)
     models: dict[str, Any] = dict(arc.scores)
     rates = _base_rates(a.base_rates, models, arc) if a.calibrate else None
     metrics = a.metric or ["auc"]
@@ -387,25 +548,46 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"{holm_txt}{seeds_txt}  DeLong p={r['p_delong']:.3f}  ratio {r['ratio_cluster_iid']:.2f}"
             f"  MDE {r['mde_primary']:.3f} (DeLong {r['mde_delong']:.3f})"
         )
-    for loss in (m for m in metrics if m != "auc"):
-        block = _loss_comparisons(arc, models, a.pair, loss, 1 - a.alpha)
-        res.setdefault("losses", {})[loss] = block
+    if "within" in metrics and arc.strata is None:
+        raise SystemExit("--metric within needs strata (--strata, or strata stored in the archive)")
+    for metric in (m for m in metrics if m != "auc"):
+        block = _loss_comparisons(arc, models, a.pair, metric, 1 - a.alpha)
+        if metric == "within":
+            res["within"] = block
+        else:
+            res.setdefault("losses", {})[metric] = block
+        what = "within AUC" if metric == "within" else f"{metric} loss"
         for k, r in block.items():
             lo, hi = r["ci"]
             print(
-                f"{k:28s} {loss} loss d={r['delta']:+.4f}  CR2 [{lo:+.4f},{hi:+.4f}] p={r['p_value']:.3f}"
+                f"{k:28s} {what} d={r['delta']:+.4f}  CR2 [{lo:+.4f},{hi:+.4f}] p={r['p_value']:.3f}"
                 f"  resolved: {'yes' if r['resolved'] else 'no'}"
             )
+    design_coverage = None
     if rates is not None:
         cov = calibrate_design(
             arc.clusters, rates[0], arc.strata, ordered=a.ordered, reps=a.reps, level=1 - a.alpha, random_state=a.seed
         )
         res["calibration"] = {"base_rates": rates[1], "reps": a.reps, "rows": [r.to_dict() for r in cov]}
+        design_coverage = min(r.coverage_cr2 for r in cov)
         print(f"\nBase rates: {rates[1]}")
         print(coverage_table(cov, level=1 - a.alpha))
+    status = 0
+    if a.decide or a.fail_unless:
+        verdicts = _decide_all(arc, models, a, metrics, design_coverage)
+        res["decide"] = {f"{x}-{y}": asdict(v) | {"label": v.label} for (x, y), v in verdicts.items()}
+        print()
+        for v in verdicts.values():
+            print(v)
+        if a.fail_unless:
+            failed = [f"{x}-{y}" for (x, y), v in verdicts.items() if not _passes(v, a.fail_unless)]
+            res["gate"] = {"rule": a.fail_unless, "passed": not failed, "failed": failed}
+            outcome = "pass" if not failed else "FAIL (" + ", ".join(failed) + ")"
+            print(f"\ngate --fail-unless {a.fail_unless}: {outcome}")
+            status = 1 if failed else 0
     if a.out:
         dump_json(res, a.out)
-    return 0
+    return status
 
 
 if __name__ == "__main__":

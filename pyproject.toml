@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "benchres"
-version = "2.5.1"
+version = "2.6.0"
 description = "Which differences can a small ML benchmark with grouped test cases resolve? CR2 cluster-robust intervals, seed variance and minimum detectable differences for paired AUC and Brier comparisons"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -29,13 +29,20 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Typing :: Typed",
 ]
 dependencies = ["numpy>=1.26", "scipy>=1.12"]
 
 [project.optional-dependencies]
 # scikit-learn is an independent oracle for the AUC tests only; the package does not import it
-dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6,<0.18", "mypy>=1.10,<3", "scikit-learn>=1.4", "build>=1.2", "twine>=6.1"]
+# optional readers of benchres.tables: Parquet, and NetCDF/Zarr through xarray
+tables = ["pyarrow>=14"]
+xarray = ["xarray>=2023.1", "zarr>=2.16"]
+# the optional readers are in dev so that CI covers them
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6,<0.18", "mypy>=1.10,<3", "scikit-learn>=1.4", "build>=1.2", "twine>=6.1",
+       "pyarrow>=14", "xarray>=2023.1", "zarr>=2.16"]
 
 [project.urls]
 Source = "https://github.com/enriquerb32/benchres"
