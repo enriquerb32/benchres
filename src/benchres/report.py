@@ -52,6 +52,7 @@ from benchres.calibration import calibrate_design, coverage_table, stratum_base_
 from benchres.collect import _LOSSES, ScoreArchive, case_losses, load_scores
 from benchres.decision import holm as holm  # re-exported: report.holm predates benchres.decision
 from benchres.power import mde
+from benchres.power import mde_t as mde_t  # re-exported: report.mde_t predates benchres.power.mde_t
 from benchres.resampling import (
     ClusterRobustResult,
     cluster_bootstrap_delta,
@@ -113,14 +114,6 @@ def power_t(delta: float, se: float, df: float, alpha: float = 0.05) -> float:
     crit = float(student_t.ppf(1 - alpha / 2, df))
     nc = delta / se
     return float(nct.sf(crit, df, nc) + nct.cdf(-crit, df, nc))
-
-
-def mde_t(se: float, df: float, alpha: float = 0.05, power: float = 0.80) -> float:
-    """``(t_{1-alpha/2} + t_{power}) * se`` with ``df`` degrees of freedom.
-
-    This is the usual approximation of the noncentral t; :func:`power_t` gives the exact power.
-    """
-    return float((student_t.ppf(1 - alpha / 2, df) + student_t.ppf(power, df)) * se)
 
 
 def _seed_result(

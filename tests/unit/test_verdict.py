@@ -293,6 +293,20 @@ def test_labels_agree_with_joint_holm():
             assert v.p_holm == pytest.approx(jh[pair].p_holm)
 
 
+def test_package_import_leaves_the_report_cli_clean():
+    # benchres must not import benchres.report, or python -m benchres.report warns (runpy RuntimeWarning)
+    import os
+    import subprocess
+    import sys
+
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    env = {**os.environ, "PYTHONPATH": src + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    code = "import sys, benchres; assert 'benchres.report' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True, env=env)
+    cli = [sys.executable, "-W", "error::RuntimeWarning", "-m", "benchres.report", "--help"]
+    subprocess.run(cli, check=True, env=env, capture_output=True)
+
+
 def test_mde_wording_is_not_a_verdict():
     v = one({("A", "B"): {"auc": r_p(0.02, 0.3)}}, power=0.9)
     assert "detects about" in v.reasons[0] and "with 90% power" in v.reasons[0]

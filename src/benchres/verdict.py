@@ -38,7 +38,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from benchres.decision import holm, joint_p_value
-from benchres.report import mde_t
+from benchres.power import mde_t
 from benchres.resampling import ClusterRobustResult
 
 __all__ = ["LABELS", "OUTCOMES", "MetricEvidence", "Verdict", "clusters_needed", "decide", "explain"]
