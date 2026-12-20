@@ -11,10 +11,16 @@ Outcomes, checked in this order:
    and the joint p-value passes Holm within the family;
 2. with a ``margin`` ``m``, ``"equivalent"``: every ``1 - 2 alpha`` interval lies within ``(-m, m)`` (two one-sided
    tests);
-3. with a margin, ``"not worse"``: for one of the two models, every ``1 - 2 alpha`` interval excludes a loss larger
-   than ``m``;
+3. only when ``non_inferiority=True`` is declared as well, ``"not worse"``: for one of the two models, every
+   ``1 - 2 alpha`` interval excludes a loss larger than ``m``;
 4. otherwise ``"inconclusive"``, with its cause: the multiplicity correction, metrics that do not agree, or
    intervals that include zero (and the resolution of the test set).
+
+Each verdict also carries the labels of the reporting protocol, so that it can be read against a paper's tables:
+``before_holm`` is ``"resolved"`` (every interval excludes zero in favour of the same model), ``"metric-dependent"``
+(some intervals exclude zero, but not all in favour of the same model) or ``"not resolved"``, as in
+:func:`benchres.decision.joint_holm`; ``after_holm`` is ``"resolved"`` exactly when the outcome is ``"better"``.
+The outcome adds nothing to these tests; it states them, and the margin-based ones, in words.
 
 Equivalence and non-inferiority are not adjusted for multiplicity. Qualifiers never change the outcome: an interval
 with the seed variance that includes zero limits a ``"better"`` verdict to the trained models; a simulated coverage
@@ -35,12 +41,14 @@ from benchres.decision import holm, joint_p_value
 from benchres.report import mde_t
 from benchres.resampling import ClusterRobustResult
 
-__all__ = ["OUTCOMES", "MetricEvidence", "Verdict", "clusters_needed", "decide", "explain"]
+__all__ = ["LABELS", "OUTCOMES", "MetricEvidence", "Verdict", "clusters_needed", "decide", "explain"]
 
 Pair = tuple[str, str]
 Results = Mapping[str, ClusterRobustResult]
 
 OUTCOMES = ("better", "equivalent", "not worse", "inconclusive")
+LABELS = ("resolved", "metric-dependent", "not resolved")
+"""Verdict labels of the reporting protocol."""
 MAX_CLUSTERS = 10_000
 """Largest number of clusters :func:`clusters_needed` searches."""
 
@@ -66,8 +74,9 @@ class Verdict:
     """Verdict on one comparison ``A - B``.
 
     ``outcome`` is one of :data:`OUTCOMES`. ``winner`` is the better model for ``"better"``, the model that is not
-    worse for ``"not worse"`` and ``None`` otherwise. ``codes`` are machine-readable tags of the reasons.
-    ``trained_models_only`` is ``None`` unless the outcome is ``"better"`` and seed results were given.
+    worse for ``"not worse"`` and ``None`` otherwise. ``before_holm`` and ``after_holm`` are the protocol's labels
+    (:data:`LABELS`; ``after_holm`` is never ``"metric-dependent"``). ``codes`` are machine-readable tags of the
+    reasons. ``trained_models_only`` is ``None`` unless the outcome is ``"better"`` and seed results were given.
     ``robust`` is ``(variants with the same verdict, variants)`` when sensitivity variants were given.
     """
 
@@ -82,13 +91,22 @@ class Verdict:
     p_joint: float
     p_holm: float
     family_size: int
+    before_holm: str = "not resolved"
+    after_holm: str = "not resolved"
     exploratory: bool = False
     trained_models_only: bool | None = None
     clusters_needed: int | None = None
     robust: tuple[int, int] | None = None
 
+    @property
+    def label(self) -> str:
+        """The protocol's labels in one line, such as ``"metric-dependent before Holm, not resolved after Holm"``."""
+        return f"{self.before_holm} before Holm, {self.after_holm} after Holm"
+
     def __str__(self) -> str:
-        return "\n".join([f"{self.a} vs {self.b}: {self.headline}", *(f"  - {r}" for r in self.reasons)])
+        return "\n".join(
+            [f"{self.a} vs {self.b}: {self.headline}", f"  protocol: {self.label}", *(f"  - {r}" for r in self.reasons)]
+        )
 
 
 def clusters_needed(
@@ -168,7 +186,9 @@ def _assess(results: Results, lower: Collection[str], alpha: float) -> _Assessme
     return _Assessment(tuple(names), tuple(gains), tuple(ci), tuple(cim), tuple(exc), p_joint)
 
 
-def _outcome(ass: _Assessment, p_holm: float, alpha: float, margins: Mapping[str, float] | None) -> tuple[str, int]:
+def _outcome(
+    ass: _Assessment, p_holm: float, alpha: float, margins: Mapping[str, float] | None, non_inferiority: bool
+) -> tuple[str, int]:
     """Outcome and side: +1 for ``A``, -1 for ``B``, 0 for neither."""
     if ass.direction and p_holm < alpha:
         return "better", ass.direction
@@ -176,11 +196,18 @@ def _outcome(ass: _Assessment, p_holm: float, alpha: float, margins: Mapping[str
         ci_m = [(lo, hi, margins[n]) for n, (lo, hi) in zip(ass.names, ass.ci_margin, strict=True)]
         if all(-m < lo and hi < m for lo, hi, m in ci_m):
             return "equivalent", 0
-        if all(lo > -m for lo, _, m in ci_m):
+        if non_inferiority and all(lo > -m for lo, _, m in ci_m):
             return "not worse", 1
-        if all(hi < m for _, hi, m in ci_m):
+        if non_inferiority and all(hi < m for _, hi, m in ci_m):
             return "not worse", -1
     return "inconclusive", 0
+
+
+def _before_holm(ass: _Assessment) -> str:
+    """Return the protocol's label before Holm, as in :func:`benchres.decision.joint_holm`."""
+    if ass.direction:
+        return "resolved"
+    return "metric-dependent" if any(ass.excludes) else "not resolved"
 
 
 @dataclass(frozen=True)
@@ -193,7 +220,11 @@ class _Evaluated:
 
 
 def _evaluate(
-    family: Mapping[Pair, Results], lower: Collection[str], alpha: float, margins: Mapping[str, float] | None
+    family: Mapping[Pair, Results],
+    lower: Collection[str],
+    alpha: float,
+    margins: Mapping[str, float] | None,
+    non_inferiority: bool,
 ) -> dict[Pair, _Evaluated]:
     pairs = list(family)
     ass = [_assess(family[p], lower, alpha) for p in pairs]
@@ -203,7 +234,7 @@ def _evaluate(
     m = len(pairs)
     out: dict[Pair, _Evaluated] = {}
     for rank, i in enumerate(order):
-        outcome, side = _outcome(ass[i], adj[i], alpha, margins)
+        outcome, side = _outcome(ass[i], adj[i], alpha, margins, non_inferiority)
         out[pairs[i]] = _Evaluated(ass[i], adj[i], alpha / (m - rank), outcome, side)
     return out
 
@@ -224,10 +255,36 @@ def _check_metrics(name: str, mapping: Mapping[Pair, Results], metrics: frozense
             raise ValueError(f"{name} {pair}: expected the metrics {sorted(metrics)}, got {sorted(res)}")
 
 
+def _per_metric(
+    name: str, value: float | Mapping[str, float] | None, metrics: frozenset[str]
+) -> dict[str, float] | None:
+    """One positive number per metric, from one number for all or a ``{metric: number}`` mapping."""
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        if set(value) != set(metrics):
+            raise ValueError(f"{name} must name every metric: expected {sorted(metrics)}, got {sorted(value)}")
+        out = {k: float(v) for k, v in value.items()}
+    else:
+        out = dict.fromkeys(metrics, float(value))
+    if min(out.values()) <= 0:
+        raise ValueError(f"{name} must be positive")
+    return out
+
+
+def _size_text(values: Mapping[str, float], order: list[str]) -> str:
+    """Describe a planning target: ``"a true difference of 0.02"``, or one value per metric."""
+    if len(set(values.values())) == 1:
+        return f"a true difference of {next(iter(values.values())):g}"
+    return "true differences of " + ", ".join(f"{values[k]:g} ({k})" for k in order)
+
+
 def decide(
     family: Mapping[Pair, Results],
     *,
     margin: float | Mapping[str, float] | None = None,
+    non_inferiority: bool = False,
+    plan_for: float | Mapping[str, float] | None = None,
     lower_is_better: Collection[str] = (),
     alpha: float = 0.05,
     power: float = 0.80,
@@ -247,15 +304,23 @@ def decide(
         outside any family.
     margin
         Practically negligible difference, fixed before the results are seen (protocol item 9); a margin chosen
-        afterwards makes ``"equivalent"`` and ``"not worse"`` post hoc. One number for every metric, or
-        ``{metric: margin}`` when the metrics have different scales (an AUC and a Brier score). Enables
-        ``"equivalent"`` and ``"not worse"`` and says whether a resolved gain is relevant.
+        afterwards makes ``"equivalent"`` post hoc. One number for every metric, or ``{metric: margin}`` when the
+        metrics have different scales (an AUC and a Brier score). Enables ``"equivalent"`` and says whether a
+        resolved gain is relevant.
+    non_inferiority
+        Also test whether one model is ``"not worse"`` than the other by more than the margin. A separate claim
+        from equivalence, so it is made only when the plan declared it; needs ``margin``.
+    plan_for
+        True difference to plan the test set for, one number or ``{metric: value}``, fixed in advance. With
+        ``n_clusters``, an inconclusive or not-worse verdict says how many clusters would give ``power`` for it.
+        Defaults to the margin; without either, no number of clusters is given: planning for the observed
+        difference would be post hoc power.
     lower_is_better
         Names of the metrics where a lower value is better (losses).
     alpha, power
         Level of the decision and power used for the MDE and the clusters needed.
     n_clusters
-        Clusters of the test set; enables the number of clusters needed when the verdict is inconclusive.
+        Clusters of the test set; with ``plan_for`` or ``margin``, enables the number of clusters needed.
     with_seeds
         Results with the seed variance added (:func:`benchres.with_seed_variance`), same keys and metrics.
     design_coverage
@@ -268,9 +333,9 @@ def decide(
     >>> from benchres.resampling import ClusterRobustResult as R
     >>> fam = {("RF", "LSTM"): {"pooled": R(0.018, 1.0, 0.009, 0.0092, 15.9),
     ...                         "within": R(0.016, 1.0, 0.011, 0.0114, 15.9)}}
-    >>> v = decide(fam, n_clusters=19)[("RF", "LSTM")]
-    >>> v.outcome, v.clusters_needed
-    ('inconclusive', 78)
+    >>> v = decide(fam, n_clusters=19, plan_for=0.02)[("RF", "LSTM")]
+    >>> v.outcome, v.before_holm, v.clusters_needed
+    ('inconclusive', 'not resolved', 51)
     """
     if not family:
         raise ValueError("family must hold at least one comparison")
@@ -281,15 +346,10 @@ def decide(
     unknown = sorted(set(lower_is_better) - metrics)
     if unknown:
         raise ValueError(f"lower_is_better names unknown metrics: {unknown}")
-    margins: dict[str, float] | None = None
-    if isinstance(margin, Mapping):
-        if set(margin) != set(metrics):
-            raise ValueError(f"margin must name every metric: expected {sorted(metrics)}, got {sorted(margin)}")
-        margins = {k: float(v) for k, v in margin.items()}
-    elif margin is not None:
-        margins = dict.fromkeys(metrics, float(margin))
-    if margins is not None and min(margins.values()) <= 0:
-        raise ValueError("margin must be positive")
+    margins = _per_metric("margin", margin, metrics)
+    targets = _per_metric("plan_for", plan_for, metrics) or margins
+    if non_inferiority and margins is None:
+        raise ValueError("non_inferiority needs a margin")
     if not 0 < alpha < 0.5:
         raise ValueError("alpha must lie in (0, 0.5)")
     if with_seeds is not None:
@@ -303,8 +363,8 @@ def decide(
         _check_metrics(f"variant {vname!r}", vfam, metrics)
 
     lower = frozenset(lower_is_better)
-    main = _evaluate(family, lower, alpha, margins)
-    alt = {vname: _evaluate(vfam, lower, alpha, margins) for vname, vfam in (variants or {}).items()}
+    main = _evaluate(family, lower, alpha, margins, non_inferiority)
+    alt = {vname: _evaluate(vfam, lower, alpha, margins, non_inferiority) for vname, vfam in (variants or {}).items()}
     # how the margin reads in the text: one number, or one per metric
     if margins is None:
         m_the = m_pm = m_by = ""
@@ -462,28 +522,21 @@ def decide(
             )
 
         needed: int | None = None
-        if ev.outcome in ("inconclusive", "not worse") and n_clusters is not None:
-            targets = [margins[e.metric] for e in evidence] if margins else [abs(e.delta) for e in evidence]
-            if all(t > 0 for t in targets):
-                ks = [
-                    clusters_needed(res[e.metric].se_cr2, res[e.metric].df, n_clusters, t, alpha, power)
-                    for e, t in zip(evidence, targets, strict=True)
-                ]
-                if margins is None:
-                    size = "a true difference of the size observed"
-                elif m_pm.startswith("+/-"):
-                    size = f"a true difference of {m_pm}"
-                else:
-                    size = f"true differences at {m_the}"
-                if all(k is not None for k in ks):
-                    needed = max(k for k in ks if k is not None)
-                    reasons.append(
-                        f"About {needed} clusters instead of {n_clusters} would give {power:.0%} power for "
-                        f"{size} on {every} (assumes added clusters independent and alike)."
-                    )
-                else:
-                    reasons.append(f"More than {MAX_CLUSTERS} clusters would be needed for {size}.")
-                codes.append("clusters_needed")
+        if ev.outcome in ("inconclusive", "not worse") and n_clusters is not None and targets is not None:
+            ks = [
+                clusters_needed(res[e.metric].se_cr2, res[e.metric].df, n_clusters, targets[e.metric], alpha, power)
+                for e in evidence
+            ]
+            size = _size_text(targets, list(ass.names))
+            if all(k is not None for k in ks):
+                needed = max(k for k in ks if k is not None)
+                reasons.append(
+                    f"About {needed} clusters instead of {n_clusters} would give {power:.0%} power for "
+                    f"{size} on {every} (assumes added clusters independent and alike)."
+                )
+            else:
+                reasons.append(f"More than {MAX_CLUSTERS} clusters would be needed for {size}.")
+            codes.append("clusters_needed")
 
         robust: tuple[int, int] | None = None
         headline_robust = ""
@@ -534,6 +587,8 @@ def decide(
             p_joint=ass.p_joint,
             p_holm=ev.p_holm,
             family_size=m,
+            before_holm=_before_holm(ass),
+            after_holm="resolved" if ev.outcome == "better" else "not resolved",
             exploratory=exploratory,
             trained_models_only=trained_only,
             clusters_needed=needed,

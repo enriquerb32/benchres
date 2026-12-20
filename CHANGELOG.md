@@ -21,9 +21,14 @@ Every 2.4.0 function returns the same numbers by default.
   `better`, `equivalent`, `not worse` or `inconclusive`, with the reasons in plain words and machine-readable codes:
   which metric favours which model, whether the joint test passed Holm (and the bar it had to meet), whether a
   resolved gain exceeds the margin, whether it holds with the seed variance, whether the design check makes it
-  exploratory, whether it survives sensitivity variants, and, when it is not resolved, how many clusters would be
-  needed. `explain()` prints them. Metrics where lower is better (Brier score, log-loss) are oriented before the
-  same-direction rule is applied, so AUC and a loss can be co-primary.
+  exploratory, whether it survives sensitivity variants, and, for a target difference declared in advance
+  (`plan_for`, or else the margin), how many clusters would be needed; without one it gives no number, since
+  planning for the observed difference would be post hoc power. Each verdict also carries the protocol's labels,
+  `before_holm` (`resolved`, `metric-dependent`, `not resolved`, as in `joint_holm`) and `after_holm`, so it reads
+  against a paper's tables. `not worse` is tested only with `non_inferiority=True`: a margin alone gives
+  equivalence and the relevance of a gain, never a claim the plan did not declare. `decide` adds no test; it
+  states those of the package in words. `explain()` prints them. Metrics where lower is better (Brier score,
+  log-loss) are oriented before the same-direction rule is applied, so AUC and a loss can be co-primary.
 - `joint_holm(..., lower_is_better=[...])`: one flag per metric position. Before, an AUC and a loss on which one
   model is better on both showed opposite signs, so the comparison came out "metric-dependent" with a joint p-value
   of 1. The default (every metric higher-is-better) gives the 2.4.0 results, so two AUCs are unaffected.
