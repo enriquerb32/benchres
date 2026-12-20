@@ -161,7 +161,7 @@ def _read_csv(path: Path, delimiter: str) -> dict[str, NDArray[Any]]:
 
 def _read_parquet(path: Path) -> Any:
     try:
-        import pyarrow.parquet as pq  # type: ignore[import-not-found,unused-ignore]
+        import pyarrow.parquet as pq  # type: ignore[import-not-found,import-untyped,unused-ignore]
     except ImportError:  # pragma: no cover - depends on the environment
         raise ImportError("reading Parquet needs pyarrow: pip install benchres[tables]") from None
     table = pq.read_table(path)
@@ -215,7 +215,7 @@ def from_xarray(
 
 def _open_xarray(path: Path, kind: str) -> Any:
     try:
-        import xarray as xr  # type: ignore[import-not-found,unused-ignore]
+        import xarray as xr  # type: ignore[import-not-found,import-untyped,unused-ignore]
     except ImportError:  # pragma: no cover - depends on the environment
         raise ImportError("reading NetCDF or Zarr needs xarray: pip install benchres[xarray]") from None
     return xr.open_zarr(path) if kind == "zarr" else xr.open_dataset(path)
