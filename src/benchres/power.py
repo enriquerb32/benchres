@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.stats import norm
+from scipy.stats import t as student_t
 
 from benchres._validation import check_open_unit
 
@@ -29,6 +30,14 @@ def mde(se: ArrayLike, alpha: float = 0.05, power: float = 0.80) -> NDArray[np.f
         raise ValueError("standard errors must be non-negative")
     out = mde_factor(alpha, power) * se_arr
     return float(out) if out.ndim == 0 else out
+
+
+def mde_t(se: float, df: float, alpha: float = 0.05, power: float = 0.80) -> float:
+    """``(t_{1-alpha/2} + t_{power}) * se`` with ``df`` degrees of freedom.
+
+    This is the usual approximation of the noncentral t; :func:`benchres.report.power_t` gives the exact power.
+    """
+    return float((student_t.ppf(1 - alpha / 2, df) + student_t.ppf(power, df)) * se)
 
 
 def hanley_mcneil_se(auc: float, n_pos: float, n_neg: float) -> float:

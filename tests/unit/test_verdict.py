@@ -59,6 +59,9 @@ def test_clusters_needed_cap_and_errors():
         ({("A", "B"): {"m": r_p(0.1, 0.01)}, ("A", "C"): {"k": r_p(0.1, 0.01)}}, {}, "same, non-empty"),
         ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"lower_is_better": ["brier"]}, "unknown metrics"),
         ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"margin": 0.0}, "margin"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"non_inferiority": True}, "needs a margin"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"plan_for": -0.02}, "plan_for must be positive"),
+        ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"plan_for": {"k": 0.02}}, "plan_for must name every metric"),
         ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"alpha": 0.5}, "alpha"),
         ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"with_seeds": {("A", "C"): {"m": r_p(0.1, 0.01)}}}, "not in the family"),
         ({("A", "B"): {"m": r_p(0.1, 0.01)}}, {"with_seeds": {("A", "B"): {"k": r_p(0.1, 0.01)}}}, "with_seeds"),
@@ -80,6 +83,8 @@ def test_better_single_comparison_single_metric():
     assert v.headline == "A is better than B."
     assert "single comparison" in v.reasons[1] and "leads on auc" in v.reasons[1]
     assert v.codes == ("resolved",)
+    assert (v.before_holm, v.after_holm) == ("resolved", "resolved")
+    assert v.label == "resolved before Holm, resolved after Holm"
     assert v.trained_models_only is None and v.clusters_needed is None and v.robust is None
     assert v.metrics[0].favors == "A" and v.metrics[0].lower_is_better is False
     assert v.outcome in OUTCOMES
@@ -96,6 +101,7 @@ def test_better_for_b_with_a_loss_metric():
     assert one(fam).outcome == "inconclusive"
     assert "metrics_disagree" in one(fam).codes
     assert one(fam).headline == "Inconclusive: the metrics favor different models."
+    assert (one(fam).before_holm, one(fam).after_holm) == ("metric-dependent", "not resolved")
 
 
 @pytest.mark.parametrize(
@@ -140,34 +146,47 @@ def test_multiplicity_and_holm_blocked():
     assert "needs p < 0.0167" in v.reasons[1]
     assert v.headline == "Inconclusive: A leads, but not after correcting for 3 comparisons."
     assert v.p_holm == pytest.approx(0.057)
+    # resolved before Holm, not after: the two columns of a protocol table
+    assert (v.before_holm, v.after_holm) == ("resolved", "not resolved")
 
     fam = {("A", "B"): {"m": r_p(0.02, 0.03)}, ("A", "C"): {"m": r_p(0.02, 0.04)}}
     out = decide(fam)
     assert "multiplicity" in out[("A", "B")].codes
     blocked = out[("A", "C")]
     assert "holm_blocked" in blocked.codes and "Holm stops earlier" in blocked.reasons[1]
+    assert (blocked.before_holm, blocked.after_holm) == ("resolved", "not resolved")
 
 
 def test_metric_dependent_and_includes_zero():
     fam = {("A", "B"): {"pooled": r_p(0.02, 0.01), "within": r_p(0.02, 0.2), "brier": r_p(0.01, 0.4)}}
-    v = one(fam, n_clusters=19)
+    v = one(fam, n_clusters=19, plan_for=0.02)
     assert "metric_dependent" in v.codes
+    assert (v.before_holm, v.after_holm) == ("metric-dependent", "not resolved")
     assert v.headline == "Inconclusive: A leads on pooled only."
     assert "interval of within and brier includes zero" in v.reasons[3]
-    assert v.clusters_needed is not None and "the size observed" in v.reasons[-1]
+    assert v.clusters_needed is not None and "a true difference of 0.02 on every metric" in v.reasons[-1]
 
     v = one({("A", "B"): {"auc": r_p(0.02, 0.3)}})
     assert v.codes == ("includes_zero",) and v.reasons[1].startswith("The interval includes zero.")
     assert v.headline == "Inconclusive: this test set cannot tell A and B apart."
+    assert (v.before_holm, v.after_holm) == ("not resolved", "not resolved")
     assert v.clusters_needed is None  # no n_clusters given
 
 
-def test_clusters_needed_edge_cases():
-    # a difference of exactly zero and no margin: no target to plan for
-    v = one({("A", "B"): {"auc": r_se(0.0, 0.01)}}, n_clusters=19)
-    assert v.p_joint == 1.0 and v.clusters_needed is None and "clusters_needed" not in v.codes
+def test_clusters_needed_only_for_a_declared_target():
+    # no plan_for and no margin: no number of clusters, never one planned on the observed difference
+    v = one({("A", "B"): {"auc": r_p(0.02, 0.3)}}, n_clusters=19)
+    assert v.clusters_needed is None and "clusters_needed" not in v.codes
+    assert not any("clusters instead of" in r for r in v.reasons)
+    # plan_for overrides the margin, one value per metric if they differ
+    fam = {("A", "B"): {"auc": r_se(0.0, 0.01), "brier": r_se(0.0, 0.002)}}
+    v = one(fam, n_clusters=19, margin=0.01, plan_for={"auc": 0.02, "brier": 0.004}, lower_is_better=["brier"])
+    assert "true differences of 0.02 (auc), 0.004 (brier)" in v.reasons[-1]
+    by_margin = one(fam, n_clusters=19, margin=0.01, lower_is_better=["brier"])
+    assert "a true difference of 0.01" in by_margin.reasons[-1]
+    assert by_margin.clusters_needed != v.clusters_needed
     # a target out of reach
-    v = one({("A", "B"): {"auc": r_se(1e-6, 0.05)}}, n_clusters=19)
+    v = one({("A", "B"): {"auc": r_se(1e-6, 0.05)}}, n_clusters=19, plan_for=1e-4)
     assert v.clusters_needed is None and "More than 10000 clusters" in v.reasons[-1]
 
 
@@ -181,15 +200,23 @@ def test_equivalent():
 
 
 def test_not_worse_both_sides():
-    v = one({("A", "B"): {"auc": r_se(0.015, 0.008)}}, margin=0.01, n_clusters=19)
+    v = one({("A", "B"): {"auc": r_se(0.015, 0.008)}}, margin=0.01, non_inferiority=True, n_clusters=19)
     assert (v.outcome, v.winner) == ("not worse", "A")
     assert v.headline == "A is not worse than B by more than 0.01; whether it is better, this test set cannot tell."
-    assert "not_worse" in v.codes and v.clusters_needed is not None and "+/-0.01" in v.reasons[-1]
-    v = one({("A", "B"): {"auc": r_se(-0.015, 0.008)}}, margin=0.01)
+    assert "not_worse" in v.codes and v.clusters_needed is not None
+    assert "a true difference of 0.01" in v.reasons[-1]
+    v = one({("A", "B"): {"auc": r_se(-0.015, 0.008)}}, margin=0.01, non_inferiority=True)
     assert (v.outcome, v.winner) == ("not worse", "B")
     fam = {("A", "B"): {"m": r_p(0.02, 0.03)}, ("A", "C"): {"m": r_p(0.01, 0.5)}}
-    v = decide(fam, margin=0.01)[("A", "B")]
+    v = decide(fam, margin=0.01, non_inferiority=True)[("A", "B")]
     assert v.headline.endswith("; A leads, but not after correcting for 2 comparisons.")
+
+
+def test_not_worse_only_when_declared():
+    # the margin alone tests equivalence and relevance, never non-inferiority
+    v = one({("A", "B"): {"auc": r_se(0.015, 0.008)}}, margin=0.01)
+    assert (v.outcome, v.winner) == ("inconclusive", None)
+    assert "not_worse" not in v.codes and "relevant_difference_not_excluded" in v.codes
 
 
 def test_inconclusive_with_margin_and_exploratory():
@@ -215,7 +242,9 @@ def test_variants_robust_and_fragile():
 def test_explain_and_str():
     fam = {("A", "B"): {"m": r_p(0.02, 0.0001)}, ("C", "D"): {"m": r_p(0.02, 0.5)}}
     text = explain(decide(fam))
-    assert text.startswith("A vs B: A is better than B.\n  - m: A - B = +0.0200")
+    assert text.startswith(
+        "A vs B: A is better than B.\n  protocol: resolved before Holm, resolved after Holm\n  - m: A - B = +0.0200"
+    )
     assert "p < 0.001" in text and "p = 0.500" in text
     assert "\n\nC vs D: Inconclusive" in text
 
@@ -233,7 +262,7 @@ def test_margin_per_metric():
     v = one(eq, lower_is_better=["brier"], margin={"auc": 0.01, "brier": 0.001})
     assert v.outcome == "equivalent" and "within the margins (auc 0.01, brier 0.001)" in v.headline
     nw = {("A", "B"): {"auc": r_se(0.01, 0.008), "brier": r_se(-0.002, 0.0015)}}
-    v = one(nw, lower_is_better=["brier"], margin={"auc": 0.01, "brier": 0.002}, n_clusters=19)
+    v = one(nw, lower_is_better=["brier"], margin={"auc": 0.01, "brier": 0.002}, non_inferiority=True, n_clusters=19)
     assert (v.outcome, v.winner) == ("not worse", "A")
     assert "by more than the margins (auc 0.01, brier 0.002)" in v.headline
     wide = {("A", "B"): {"auc": r_se(0.0, 0.02), "brier": r_se(0.0, 0.0001)}}
@@ -243,6 +272,39 @@ def test_margin_per_metric():
         decide(fam, margin={"auc": 0.01})
     with pytest.raises(ValueError, match="positive"):
         decide(fam, margin={"auc": 0.01, "brier": 0.0})
+
+
+def test_labels_agree_with_joint_holm():
+    # the protocol labels of decide are those of joint_holm, before and after Holm, on random families
+    import numpy as np
+
+    from benchres import joint_holm
+
+    rng = np.random.default_rng(1)
+    for _ in range(200):
+        fam = {
+            (f"A{i}", "B"): {"p": r_se(rng.normal(0, 0.02), 0.008), "w": r_se(rng.normal(0, 0.02), 0.01)}
+            for i in range(3)
+        }
+        jh = joint_holm({k: [v["p"], v["w"]] for k, v in fam.items()})
+        for pair, v in decide(fam).items():
+            assert v.before_holm == jh[pair].verdict
+            assert (v.after_holm == "resolved") == jh[pair].resolved_after_holm
+            assert v.p_holm == pytest.approx(jh[pair].p_holm)
+
+
+def test_package_import_leaves_the_report_cli_clean():
+    # benchres must not import benchres.report, or python -m benchres.report warns (runpy RuntimeWarning)
+    import os
+    import subprocess
+    import sys
+
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    env = {**os.environ, "PYTHONPATH": src + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    code = "import sys, benchres; assert 'benchres.report' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True, env=env)
+    cli = [sys.executable, "-W", "error::RuntimeWarning", "-m", "benchres.report", "--help"]
+    subprocess.run(cli, check=True, env=env, capture_output=True)
 
 
 def test_mde_wording_is_not_a_verdict():

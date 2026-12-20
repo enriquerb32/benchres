@@ -91,10 +91,13 @@ Results also come as data: `ClusterRobustResult` and `CalibrationRow` have `to_d
 ## A verdict in plain words
 
 `decide` states one outcome per comparison of a declared family (`better`, `equivalent`, `not worse` or
-`inconclusive`), the reasons in plain words, machine-readable codes for CI checks or dashboards, and, when nothing
-is resolved, how many clusters would be needed. Superiority needs every co-primary metric to favour the same model
-and the joint test to pass Holm; equivalence and non-inferiority use margins that you fix before seeing the results,
-one per metric if their scales differ. Losses are declared in `lower_is_better`.
+`inconclusive`), the protocol's labels before and after Holm (`resolved`, `metric-dependent`, `not resolved`), the
+reasons in plain words and machine-readable codes for CI checks or dashboards. It adds no test to those above; it
+states their result. Superiority needs every co-primary metric to favour the same model and the joint test to pass
+Holm. Equivalence uses margins that you fix before seeing the results, one per metric if their scales differ;
+`not worse` is tested only if you also declare `non_inferiority=True`. With `n_clusters` and a target difference
+fixed in advance (`plan_for`, or else the margin), it says how many clusters would be needed. Losses are declared in
+`lower_is_better`.
 
 ```python
 from benchres import cluster_robust_brier_delta, cluster_robust_delta, cluster_robust_within_delta, decide, explain
@@ -112,13 +115,14 @@ print(explain(decide(family, margin=margins, lower_is_better=["brier"], n_cluste
 ```
 
 ```text
-A vs B: A is not worse than B by more than the margins (auc 0.02, within 0.02, brier 0.01); whether it is better, this test set cannot tell.
+A vs B: Inconclusive: this test set cannot tell A and B apart.
+  protocol: not resolved before Holm, not resolved after Holm
   - auc: A - B = +0.0483, 95% interval [-0.0178, +0.1143], p = 0.140 -> includes zero; detects about 0.093 with 80% power
   - within: A - B = +0.0458, 95% interval [-0.0171, +0.1087], p = 0.142 -> includes zero; detects about 0.089 with 80% power
   - brier (lower is better): A - B = -0.0155, 95% interval [-0.0403, +0.0093], p = 0.204 -> includes zero; detects about 0.035 with 80% power
   - Every interval includes zero. This test set detects true differences of about 0.093 (auc), 0.089 (within) and 0.035 (brier) with 80% power; smaller ones would usually go undetected.
-  - The 90% intervals exclude a loss larger than the margins (auc 0.02, within 0.02, brier 0.01) for A on every metric (not adjusted for multiplicity).
-  - About 304 clusters instead of 16 would give 80% power for true differences at the margins (auc 0.02, within 0.02, brier 0.01) on every metric (assumes added clusters independent and alike).
+  - A difference larger than the margins (auc 0.02, within 0.02, brier 0.01) cannot be ruled out on auc, within and brier.
+  - About 304 clusters instead of 16 would give 80% power for true differences of 0.02 (auc), 0.02 (within), 0.01 (brier) on every metric (assumes added clusters independent and alike).
 ```
 
 `with_seeds` limits a `better` verdict to the trained models when the interval with the seed variance includes
