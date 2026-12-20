@@ -418,7 +418,7 @@ def decide(
             codes.append("resolved")
             cause = "resolved"
         elif ass.direction:
-            if ass.p_joint <= ev.threshold:
+            if ass.p_joint < ev.threshold:  # strict, as the decision itself (p_holm < alpha)
                 cause = "holm_blocked"
                 reasons.append(
                     f"{lead} leads on {every} and its joint p {_fmt_p(ass.p_joint)} meets its own bar "
@@ -528,14 +528,29 @@ def decide(
                 for e in evidence
             ]
             size = _size_text(targets, list(ass.names))
+            # clusters_needed plans one metric at a time, at alpha: neither the joint rule nor Holm
+            scope = "on each metric separately" if len(ass.names) > 1 else f"on {ass.names[0]}"
+            scope += ", before Holm" if m > 1 else ""
             if all(k is not None for k in ks):
                 needed = max(k for k in ks if k is not None)
-                reasons.append(
-                    f"About {needed} clusters instead of {n_clusters} would give {power:.0%} power for "
-                    f"{size} on {every} (assumes added clusters independent and alike)."
-                )
+                if needed > n_clusters:
+                    reasons.append(
+                        f"About {needed} clusters instead of {n_clusters} would give {power:.0%} power for "
+                        f"{size} {scope} (assumes added clusters independent and alike)."
+                    )
+                else:
+                    held = (
+                        f"; what holds this comparison back is the correction for {m} comparisons"
+                        if cause in ("multiplicity", "holm_blocked")
+                        else ""
+                    )
+                    reasons.append(
+                        f"The {n_clusters} clusters already give {power:.0%} power for {size} {scope} "
+                        f"(about {needed} would suffice){held}."
+                    )
+                    codes.append("already_powered")
             else:
-                reasons.append(f"More than {MAX_CLUSTERS} clusters would be needed for {size}.")
+                reasons.append(f"More than {MAX_CLUSTERS} clusters would be needed for {size} {scope}.")
             codes.append("clusters_needed")
 
         robust: tuple[int, int] | None = None

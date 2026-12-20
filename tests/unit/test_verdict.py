@@ -157,6 +157,37 @@ def test_multiplicity_and_holm_blocked():
     assert (blocked.before_holm, blocked.after_holm) == ("resolved", "not resolved")
 
 
+def test_holm_blocked_is_strict_like_the_decision(monkeypatch):
+    # a joint p exactly at its own Holm bar does not pass it (p_holm < alpha is strict), so it is not "blocked"
+    import benchres.verdict as verdict
+
+    monkeypatch.setattr(verdict, "joint_p_value", lambda res, lower: {0.02: 0.025, 0.01: 0.5}[res[0].delta])
+    fam = {("A", "B"): {"m": r_p(0.02, 0.025)}, ("A", "C"): {"m": r_p(0.01, 0.5)}}
+    v = decide(fam)[("A", "B")]
+    assert v.p_holm == pytest.approx(0.05) and v.outcome == "inconclusive"
+    assert "multiplicity" in v.codes and "holm_blocked" not in v.codes
+
+
+def test_already_powered_says_holm_holds_it_back():
+    # like RF - XGBoost in the paper: both metrics detect 0.02 already; only the correction for 3 comparisons fails
+    fam = {
+        ("A", "B"): {"pooled": r_p(0.016, 0.0005), "within": r_p(0.015, 0.02)},
+        ("A", "C"): {"pooled": r_p(0.018, 0.07), "within": r_p(0.016, 0.18)},
+        ("B", "C"): {"pooled": r_p(0.002, 0.84), "within": r_p(0.001, 0.9)},
+    }
+    v = decide(fam, n_clusters=19, plan_for=0.02)[("A", "B")]
+    assert "multiplicity" in v.codes and "already_powered" in v.codes and "clusters_needed" in v.codes
+    assert v.clusters_needed is not None and v.clusters_needed <= 19
+    assert not any("instead of" in r for r in v.reasons)
+    assert v.reasons[-1].startswith("The 19 clusters already give 80% power for a true difference of 0.02")
+    assert "on each metric separately, before Holm" in v.reasons[-1]
+    assert v.reasons[-1].endswith("what holds this comparison back is the correction for 3 comparisons.")
+    # an interval that includes zero: powered, but no Holm clause
+    w = one({("A", "B"): {"auc": r_se(0.001, 0.005)}}, n_clusters=19, plan_for=0.02)
+    assert "already_powered" in w.codes and w.reasons[-1].endswith("would suffice).")
+    assert "on auc (about" in w.reasons[-1]
+
+
 def test_metric_dependent_and_includes_zero():
     fam = {("A", "B"): {"pooled": r_p(0.02, 0.01), "within": r_p(0.02, 0.2), "brier": r_p(0.01, 0.4)}}
     v = one(fam, n_clusters=19, plan_for=0.02)
@@ -164,7 +195,8 @@ def test_metric_dependent_and_includes_zero():
     assert (v.before_holm, v.after_holm) == ("metric-dependent", "not resolved")
     assert v.headline == "Inconclusive: A leads on pooled only."
     assert "interval of within and brier includes zero" in v.reasons[3]
-    assert v.clusters_needed is not None and "a true difference of 0.02 on every metric" in v.reasons[-1]
+    assert v.clusters_needed is not None
+    assert "a true difference of 0.02 on each metric separately (assumes" in v.reasons[-1]
 
     v = one({("A", "B"): {"auc": r_p(0.02, 0.3)}})
     assert v.codes == ("includes_zero",) and v.reasons[1].startswith("The interval includes zero.")

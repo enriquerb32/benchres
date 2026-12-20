@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.5.1
+
+Messages of `decide` only; no number, outcome or label changes.
+
+- When the clusters at hand already give the planned power for the target difference (`plan_for`, or else the
+  margin), `decide` no longer says "About 15 clusters instead of 19 would give 80% power". It says that the clusters
+  already give that power, adds the code `already_powered`, and, when the comparison failed only because of Holm,
+  that the correction for the comparisons in the family is what holds it back.
+- The number of clusters needed is stated "on each metric separately, before Holm" (before: "on every metric"):
+  `clusters_needed` plans each metric at `alpha`, not the joint rule after Holm, which needs more clusters.
+- `holm_blocked` now requires a joint p-value strictly below its own Holm bar, as the decision does
+  (`p_holm < alpha`); a p-value exactly at the bar is reported as `multiplicity`.
+- Development dependencies capped at `ruff<0.18` and `mypy<3`.
+
 ## 2.5.0
 
 Every 2.4.0 function returns the same numbers by default.
