@@ -122,7 +122,7 @@ A vs B: Inconclusive: this test set cannot tell A and B apart.
   - brier (lower is better): A - B = -0.0155, 95% interval [-0.0403, +0.0093], p = 0.204 -> includes zero; detects about 0.035 with 80% power
   - Every interval includes zero. This test set detects true differences of about 0.093 (auc), 0.089 (within) and 0.035 (brier) with 80% power; smaller ones would usually go undetected.
   - A difference larger than the margins (auc 0.02, within 0.02, brier 0.01) cannot be ruled out on auc, within and brier.
-  - About 304 clusters instead of 16 would give 80% power for true differences of 0.02 (auc), 0.02 (within), 0.01 (brier) on every metric (assumes added clusters independent and alike).
+  - About 304 clusters instead of 16 would give 80% power for true differences of 0.02 (auc), 0.02 (within), 0.01 (brier) on each metric separately (assumes added clusters independent and alike).
 ```
 
 `with_seeds` limits a `better` verdict to the trained models when the interval with the seed variance includes
@@ -152,7 +152,7 @@ save_scores("scores.npz", y_test, groups_test, {"RF": rf, "Ridge": ridge}, clust
 
 ## Relation to the paper
 
-benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). Version 2.4.0 is the same code as the package in the paper's repository; 2.5.0 adds the demo, the command-line options, archive metadata and JSON output, and gives the same numbers. The paper's repository is [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
+benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). The paper cites version 2.5.1, the same code as the package in the paper's repository. 2.5.0 added the demo, the command-line options, archive metadata, JSON output and `decide`, plain-language verdicts with the protocol's labels before and after Holm, and lets `joint_holm` combine an AUC with a loss (`lower_is_better`); every number of 2.4.0 is unchanged. 2.5.1 corrects two messages of `decide` and changes no number. The paper's repository is [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
 
 ## Development
 
