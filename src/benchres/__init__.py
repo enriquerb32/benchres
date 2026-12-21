@@ -4,7 +4,8 @@ This package holds the inference used in the paper *When Can a Benchmark Tell Tw
 Models Apart?*: rank AUC, (seed-averaged) paired DeLong tests,
 cluster bootstrap and jackknife for clustered test sets, minimum detectable
 differences, and the simulated calibration of the intervals on a test-set design. It depends only on
-NumPy and SciPy, so it can be reused in any benchmark that stores test-set scores.
+NumPy and SciPy, so it can be reused in any benchmark that stores test-set scores; Parquet, NetCDF and Zarr
+inputs use optional extras.
 
 Example
 -------
@@ -61,6 +62,7 @@ from benchres.resampling import (
     with_seed_variance,
     within_auc,
 )
+from benchres.tables import from_long, from_xarray, read_long, read_scores, to_long
 from benchres.verdict import MetricEvidence, Verdict, clusters_needed, decide, explain
 
 __all__ = [
@@ -92,6 +94,8 @@ __all__ = [
     "delong_covariance",
     "design_effect",
     "explain",
+    "from_long",
+    "from_xarray",
     "hanley_mcneil_se",
     "jackknife_delta",
     "joint_holm",
@@ -103,10 +107,13 @@ __all__ = [
     "paired_mde_hanley_mcneil",
     "percentile_ci",
     "rank_auc",
+    "read_long",
+    "read_scores",
     "save_scores",
     "seed_predictions",
     "seed_share",
     "stratum_base_rates",
+    "to_long",
     "with_seed_variance",
     "within_auc",
 ]

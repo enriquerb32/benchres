@@ -4,7 +4,7 @@ message: >-
   case studies, also cite the paper listed under references.
 type: software
 title: "benchres: which differences a small clustered benchmark can resolve"
-version: 2.5.1
+version: 2.6.0
 license: MIT
 authors:
   - family-names: Real

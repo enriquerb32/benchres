@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.6.0
+
+No number of 2.5.1 changes.
+
+- New module `benchres.tables`: `read_long(path)` reads predictions in long format, one row per case, model and seed
+  (`.csv` and `.tsv` with the standard library, `.parquet` with the extra `benchres[tables]`), and NetCDF (`.nc`) or
+  Zarr (`.zarr`) datasets with scores over `(model, seed, case)` (extra `benchres[xarray]`). `from_long`,
+  `from_xarray` and `to_long` work on columns and datasets in memory; `read_scores` reads any of these or a `.npz`.
+  Each case must have one cluster and one label, and each model and seed must score each case exactly once.
+- `python -m benchres.report` reads these formats too (`--column ROLE=NAME` renames a column) and gains `--metric
+  within` (within-stratum AUC), `--decide` (the verdicts of `decide`, with the `--metric` list co-primary, the
+  `--family` pairs as one Holm family, the seed variance when it is valid and the design coverage of `--calibrate`;
+  `--margin`, `--plan-for` and `--non-inferiority` as in `decide`) and `--fail-unless better|relevant|not-worse`, a
+  gate that exits with status 1 unless the first model of every pair passes; equivalence within the margin passes
+  `not-worse`. The JSON output holds the verdicts, their codes and the gate.
+- Python 3.13 and 3.14 in the classifiers and in CI.
+
 ## 2.5.1
 
 Messages of `decide` only; no number, outcome or label changes.

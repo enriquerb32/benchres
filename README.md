@@ -17,13 +17,18 @@ From the predicted probabilities of each model and training seed, the labels and
 - Holm correction on the joint $p$-value of two co-primary metrics (`joint_holm`);
 - one verdict per comparison in plain words, `better`, `equivalent`, `not worse` or `inconclusive`, with its reasons and the clusters a test set would need (`decide`);
 - a simulated check of interval coverage on your own test design (`calibrate_design`);
-- helpers that collect per-seed predictions from any scikit-learn-style estimator and per-case losses (`seed_predictions`, `case_losses`, `save_scores`).
+- helpers that collect per-seed predictions from any scikit-learn-style estimator and per-case losses (`seed_predictions`, `case_losses`, `save_scores`);
+- readers for predictions in a long table (CSV, Parquet) or a NetCDF/Zarr dataset (`read_long`), and a command-line gate for continuous integration (`--fail-unless`).
 
 ## Installation
 
 ```bash
-pip install benchres
+pip install benchres            # NumPy and SciPy only; reads .npz and CSV
+pip install "benchres[tables]"  # also Parquet (pyarrow)
+pip install "benchres[xarray]"  # also NetCDF and Zarr (xarray)
 ```
+
+Python 3.11 to 3.14.
 
 ## Try it without data
 
@@ -130,6 +135,36 @@ zero, `design_coverage` (from `calibrate_design`) marks it exploratory below 93 
 example blocks of consecutive clusters) says whether it is robust. Equivalence and non-inferiority are not adjusted
 for multiplicity.
 
+## From a table, and as a gate in continuous integration
+
+Predictions kept in a table, one row per test case, model and seed, are read directly: `.csv` and `.tsv` with no extra
+package, `.parquet` with `benchres[tables]`. Column names are arguments (`--column cluster=year` on the command line).
+
+```text
+case,cluster,label,model,seed,score
+17,2004,1,NEW,0,0.81
+17,2004,1,PROD,0,0.64
+...
+```
+
+NetCDF (`.nc`) and Zarr (`.zarr`) datasets hold the labels and clusters along a `case` dimension and the scores as one
+variable over `(model, seed, case)` (`benchres[xarray]`). In Python, `read_long(path)` returns the same archive as
+`load_scores`.
+
+`--decide` prints the verdict of `decide` for every pair, with the `--metric` list as co-primary metrics, and writes it,
+codes included, with `--out`. `--fail-unless better` (or `relevant`, better by more than the margin, or `not-worse`)
+makes the command a gate: it exits with status 1 unless the first model of every pair passes, so a pipeline can
+refuse to promote a model that the test set does not show to be better.
+
+```bash
+python -m benchres.report predictions.parquet --pair NEW:PROD --metric auc --metric log \
+    --margin auc=0.01 --margin log=0.005 --fail-unless relevant --out verdict.json
+```
+
+A gate is a hypothesis test. Fix the pairs, metrics and margins before the evaluation, and remember that a test set
+used to screen many candidates in turn will, sooner or later, let a lucky one through: count the candidates as a
+family (`--family`) or refresh the test set.
+
 ## From scikit-learn, and for any mean of per-case losses
 
 `seed_predictions` fits one model per training seed and returns its test predictions in the layout above. It takes any estimator with the scikit-learn interface (scikit-learn, XGBoost, LightGBM, skorch for PyTorch), or a function `seed -> estimator`, and imports no learning library itself. `case_losses` turns predictions into per-case losses, so any metric that is a mean of them gets a CR2 interval: mean squared or absolute error, log-loss, the Brier score or the accuracy (through the 0-1 loss).
@@ -152,7 +187,7 @@ save_scores("scores.npz", y_test, groups_test, {"RF": rf, "Ridge": ridge}, clust
 
 ## Relation to the paper
 
-benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). The paper cites version 2.5.1, the same code as the package in the paper's repository. 2.5.0 added the demo, the command-line options, archive metadata, JSON output and `decide`, plain-language verdicts with the protocol's labels before and after Holm, and lets `joint_holm` combine an AUC with a loss (`lower_is_better`); every number of 2.4.0 is unchanged. 2.5.1 corrects two messages of `decide` and changes no number. The paper's repository is [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
+benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). The paper cites version 2.5.1, the same code as the package in the paper's repository. 2.5.0 added the demo, the command-line options, archive metadata, JSON output and `decide`, plain-language verdicts with the protocol's labels before and after Holm, and lets `joint_holm` combine an AUC with a loss (`lower_is_better`); every number of 2.4.0 is unchanged. 2.5.1 corrects two messages of `decide` and changes no number. 2.6.0 adds the table and NetCDF/Zarr readers, `--decide` and the `--fail-unless` gate on the command line, and Python 3.13 and 3.14; it also changes no number. The paper's repository is [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
 
 ## Development
 
