@@ -149,12 +149,14 @@ case,cluster,label,model,seed,score
 
 NetCDF (`.nc`) and Zarr (`.zarr`) datasets hold the labels and clusters along a `case` dimension and the scores as one
 variable over `(model, seed, case)` (`benchres[xarray]`). In Python, `read_long(path)` returns the same archive as
-`load_scores`.
+`load_scores`. In every format, a missing cluster label is an error.
 
 `--decide` prints the verdict of `decide` for every pair, with the `--metric` list as co-primary metrics, and writes it,
 codes included, with `--out`. `--fail-unless better` (or `relevant`, better by more than the margin, or `not-worse`)
 makes the command a gate: it exits with status 1 unless the first model of every pair passes, so a pipeline can
-refuse to promote a model that the test set does not show to be better.
+refuse to promote a model that the test set does not show to be better. With `--calibrate`, a verdict marked exploratory
+never passes; raise `--reps` so that simulation error does not decide. Name the pairs of the declared family with
+`--family`: with several pairs, those not named are reported before Holm only.
 
 ```bash
 python -m benchres.report predictions.parquet --pair NEW:PROD --metric auc --metric log \
@@ -187,7 +189,7 @@ save_scores("scores.npz", y_test, groups_test, {"RF": rf, "Ridge": ridge}, clust
 
 ## Relation to the paper
 
-benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). The paper cites version 2.5.1, the same code as the package in the paper's repository. 2.5.0 added the demo, the command-line options, archive metadata, JSON output and `decide`, plain-language verdicts with the protocol's labels before and after Holm, and lets `joint_holm` combine an AUC with a loss (`lower_is_better`); every number of 2.4.0 is unchanged. 2.5.1 corrects two messages of `decide` and changes no number. 2.6.0 adds the table and NetCDF/Zarr readers, `--decide` and the `--fail-unless` gate on the command line, and Python 3.13 and 3.14; it also changes no number. The paper's repository is [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
+benchres implements the inference of *When Can a Benchmark Tell Two Models Apart? A Protocol and Software for Clustered Test Sets* (Enrique Real). The paper cites version 2.5.1, the same code as the package in the paper's repository. 2.5.0 added the demo, the command-line options, archive metadata, JSON output and `decide`, plain-language verdicts with the protocol's labels before and after Holm, and lets `joint_holm` combine an AUC with a loss (`lower_is_better`); every number of 2.4.0 is unchanged. 2.5.1 corrects two messages of `decide` and changes no number. 2.6.0 adds the table and NetCDF/Zarr readers, `--decide` and the `--fail-unless` gate on the command line, and Python 3.13 and 3.14; it also changes no number. 2.6.1 stops on missing cluster or stratum labels, keeps pairs outside the declared family and exploratory verdicts from passing as confirmed, handles models that do not differ, and adds an optional scenario to the design check (`skewed=True`); for complete data and models that differ it changes no number. The paper's repository is [limits-of-resolution-qml](https://github.com/enriquerb32/limits-of-resolution-qml), archived on Zenodo ([doi:10.5281/zenodo.24451522](https://doi.org/10.5281/zenodo.24451522)). That repository also holds the tests against the paper's archived results and the former package name, `qml_resolution`, kept as an alias for the deposited analysis plans.
 
 ## Development
 

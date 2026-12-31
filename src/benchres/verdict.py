@@ -20,6 +20,8 @@ Each verdict also carries the labels of the reporting protocol, so that it can b
 ``before_holm`` is ``"resolved"`` (every interval excludes zero in favour of the same model), ``"metric-dependent"``
 (some intervals exclude zero, but not all in favour of the same model) or ``"not resolved"``, as in
 :func:`benchres.decision.joint_holm`; ``after_holm`` is ``"resolved"`` exactly when the outcome is ``"better"``.
+A comparison outside the declared family (``declared=False``) is reported before Holm only: its ``after_holm`` is
+``"not applied"`` and it has no Holm-adjusted p-value.
 The outcome adds nothing to these tests; it states them, and the margin-based ones, in words.
 
 Equivalence and non-inferiority are not adjusted for multiplicity. Qualifiers never change the outcome: an interval
@@ -41,7 +43,7 @@ from benchres.decision import holm, joint_p_value
 from benchres.power import mde_t
 from benchres.resampling import ClusterRobustResult
 
-__all__ = ["LABELS", "OUTCOMES", "MetricEvidence", "Verdict", "clusters_needed", "decide", "explain"]
+__all__ = ["LABELS", "NOT_APPLIED", "OUTCOMES", "MetricEvidence", "Verdict", "clusters_needed", "decide", "explain"]
 
 Pair = tuple[str, str]
 Results = Mapping[str, ClusterRobustResult]
@@ -49,6 +51,8 @@ Results = Mapping[str, ClusterRobustResult]
 OUTCOMES = ("better", "equivalent", "not worse", "inconclusive")
 LABELS = ("resolved", "metric-dependent", "not resolved")
 """Verdict labels of the reporting protocol."""
+NOT_APPLIED = "not applied"
+"""``after_holm`` of a comparison outside the declared family, which is reported before Holm only."""
 MAX_CLUSTERS = 10_000
 """Largest number of clusters :func:`clusters_needed` searches."""
 
@@ -58,13 +62,14 @@ class MetricEvidence:
     """One co-primary metric of a comparison ``A - B``, as estimated (not reoriented).
 
     ``favors`` names the model that the ``1 - alpha`` interval favours, or is ``None`` if the interval includes zero.
+    ``mde`` is ``None`` when the standard error is zero, as for two models that do not differ on any test case.
     """
 
     metric: str
     delta: float
     ci: tuple[float, float]
     p_value: float
-    mde: float
+    mde: float | None
     lower_is_better: bool
     favors: str | None
 
@@ -75,7 +80,8 @@ class Verdict:
 
     ``outcome`` is one of :data:`OUTCOMES`. ``winner`` is the better model for ``"better"``, the model that is not
     worse for ``"not worse"`` and ``None`` otherwise. ``before_holm`` and ``after_holm`` are the protocol's labels
-    (:data:`LABELS`; ``after_holm`` is never ``"metric-dependent"``). ``codes`` are machine-readable tags of the
+    (:data:`LABELS`; ``after_holm`` is never ``"metric-dependent"``). For a comparison outside the declared family
+    ``after_holm`` is :data:`NOT_APPLIED` and ``p_holm`` is ``None``. ``codes`` are machine-readable tags of the
     reasons. ``trained_models_only`` is ``None`` unless the outcome is ``"better"`` and seed results were given.
     ``robust`` is ``(variants with the same verdict, variants)`` when sensitivity variants were given.
     """
@@ -89,7 +95,7 @@ class Verdict:
     codes: tuple[str, ...]
     metrics: tuple[MetricEvidence, ...]
     p_joint: float
-    p_holm: float
+    p_holm: float | None
     family_size: int
     before_holm: str = "not resolved"
     after_holm: str = "not resolved"
@@ -101,6 +107,8 @@ class Verdict:
     @property
     def label(self) -> str:
         """The protocol's labels in one line, such as ``"metric-dependent before Holm, not resolved after Holm"``."""
+        if self.after_holm == NOT_APPLIED:
+            return f"{self.before_holm} before Holm; outside the declared family, so Holm is not applied"
         return f"{self.before_holm} before Holm, {self.after_holm} after Holm"
 
     def __str__(self) -> str:
@@ -284,6 +292,7 @@ def decide(
     *,
     margin: float | Mapping[str, float] | None = None,
     non_inferiority: bool = False,
+    declared: bool = True,
     plan_for: float | Mapping[str, float] | None = None,
     lower_is_better: Collection[str] = (),
     alpha: float = 0.05,
@@ -300,8 +309,7 @@ def decide(
     ----------
     family
         Maps each comparison ``(A, B)`` to its co-primary results, ``{metric name: result for A - B}``, with the
-        same metrics for every comparison. Holm is applied within this family; pass a family of one for a comparison
-        outside any family.
+        same metrics for every comparison. Holm is applied within this family.
     margin
         Practically negligible difference, fixed before the results are seen (protocol item 9); a margin chosen
         afterwards makes ``"equivalent"`` post hoc. One number for every metric, or ``{metric: margin}`` when the
@@ -310,6 +318,9 @@ def decide(
     non_inferiority
         Also test whether one model is ``"not worse"`` than the other by more than the margin. A separate claim
         from equivalence, so it is made only when the plan declared it; needs ``margin``.
+    declared
+        ``False`` for a comparison outside the declared family. Pass it alone: it is reported before Holm only, with
+        ``after_holm`` equal to ``"not applied"``.
     plan_for
         True difference to plan the test set for, one number or ``{metric: value}``, fixed in advance. With
         ``n_clusters``, an inconclusive or not-worse verdict says how many clusters would give ``power`` for it.
@@ -350,6 +361,8 @@ def decide(
     targets = _per_metric("plan_for", plan_for, metrics) or margins
     if non_inferiority and margins is None:
         raise ValueError("non_inferiority needs a margin")
+    if not declared and len(family) > 1:
+        raise ValueError("a comparison outside the declared family is decided alone: pass one at a time")
     if not 0 < alpha < 0.5:
         raise ValueError("alpha must lie in (0, 0.5)")
     if with_seeds is not None:
@@ -393,22 +406,32 @@ def decide(
         for k, metric in enumerate(ass.names):
             r = res[metric]
             lo, hi = r.ci(1 - alpha)
-            mde = mde_t(r.se_cr2, r.df, alpha, power)
+            mde = mde_t(r.se_cr2, r.df, alpha, power) if r.se_cr2 > 0 else None
             favors = name_of.get(ass.excludes[k])
             evidence.append(MetricEvidence(metric, r.delta, (lo, hi), r.p_value, mde, metric in lower, favors))
             tag = " (lower is better)" if metric in lower else ""
+            if mde is None and r.delta == 0:
+                reasons.append(f"{metric}{tag}: {a} and {b} do not differ on any test case.")
+                continue
             verdict_txt = f"favors {favors}" if favors else "includes zero"
+            sensitivity = "zero standard error" if mde is None else f"detects about {mde:.3f} with {power:.0%} power"
             reasons.append(
                 f"{metric}{tag}: {a} - {b} = {r.delta:+.4f}, {pct} interval [{lo:+.4f}, {hi:+.4f}], "
-                f"p {_fmt_p(r.p_value)} -> {verdict_txt}; detects about {mde:.3f} with {power:.0%} power"
+                f"p {_fmt_p(r.p_value)} -> {verdict_txt}; {sensitivity}"
             )
+        planned = [e.metric for e in evidence if e.mde is not None]  # metrics with a standard error
 
         # 2. Superiority: why it passed or failed
         every = "every metric" if len(ass.names) > 1 else ass.names[0]
         lead_side = ass.direction or next((e for e in ass.excludes if e), 0)
         lead = name_of.get(lead_side)
         if ev.outcome == "better":
-            if m == 1:
+            if not declared:
+                reasons.append(
+                    f"{winner} leads on {every} (joint p {_fmt_p(ass.p_joint)}), before Holm only: this comparison "
+                    f"is outside the declared family."
+                )
+            elif m == 1:
                 reasons.append(f"{winner} leads on {every} (joint p {_fmt_p(ass.p_joint)}); single comparison.")
             else:
                 reasons.append(
@@ -447,13 +470,23 @@ def decide(
             codes.append(cause)
         else:
             cause = "includes_zero"
-            mdes = [f"{e.mde:.3f} ({e.metric})" for e in evidence]
-            reasons.append(
-                f"{'Every interval includes' if len(evidence) > 1 else 'The interval includes'} zero. This test "
-                f"set detects true differences of about {_join(mdes)} with {power:.0%} power; smaller ones would "
-                f"usually go undetected."
-            )
+            mdes = [f"{e.mde:.3f} ({e.metric})" for e in evidence if e.mde is not None]
+            if mdes:
+                reasons.append(
+                    f"{'Every interval includes' if len(evidence) > 1 else 'The interval includes'} zero. This test "
+                    f"set detects true differences of about {_join(mdes)} with {power:.0%} power; smaller ones would "
+                    f"usually go undetected."
+                )
+            else:
+                reasons.append(
+                    "This test set holds no evidence of a difference, and without a standard error it cannot say how "
+                    "small a difference it would detect."
+                )
+                codes.append("identical")
             codes.append(cause)
+
+        if not declared:
+            codes.append("outside_family")
 
         # 3. Margin-based statements
         headline_extra = ""
@@ -522,14 +555,11 @@ def decide(
             )
 
         needed: int | None = None
-        if ev.outcome in ("inconclusive", "not worse") and n_clusters is not None and targets is not None:
-            ks = [
-                clusters_needed(res[e.metric].se_cr2, res[e.metric].df, n_clusters, targets[e.metric], alpha, power)
-                for e in evidence
-            ]
-            size = _size_text(targets, list(ass.names))
+        if ev.outcome in ("inconclusive", "not worse") and n_clusters is not None and targets is not None and planned:
+            ks = [clusters_needed(res[k].se_cr2, res[k].df, n_clusters, targets[k], alpha, power) for k in planned]
+            size = _size_text({k: targets[k] for k in planned}, planned)
             # clusters_needed plans one metric at a time, at alpha: neither the joint rule nor Holm
-            scope = "on each metric separately" if len(ass.names) > 1 else f"on {ass.names[0]}"
+            scope = "on each metric separately" if len(planned) > 1 else f"on {planned[0]}"
             scope += ", before Holm" if m > 1 else ""
             if all(k is not None for k in ks):
                 needed = max(k for k in ks if k is not None)
@@ -579,7 +609,8 @@ def decide(
             "includes_zero": f"this test set cannot tell {a} and {b} apart",
         }.get(cause, "")
         if ev.outcome == "better":
-            headline = f"{winner} is better than {name_of[-ev.side]}."
+            only = "" if declared else " before Holm only (outside the declared family)"
+            headline = f"{winner} is better than {name_of[-ev.side]}{only}."
         elif ev.outcome == "equivalent":
             note = f" ({why})" if cause != "includes_zero" else ""
             headline = f"{a} and {b} are equivalent within {m_pm}{note}."
@@ -600,10 +631,10 @@ def decide(
             codes=tuple(codes),
             metrics=tuple(evidence),
             p_joint=ass.p_joint,
-            p_holm=ev.p_holm,
+            p_holm=ev.p_holm if declared else None,
             family_size=m,
             before_holm=_before_holm(ass),
-            after_holm="resolved" if ev.outcome == "better" else "not resolved",
+            after_holm=NOT_APPLIED if not declared else "resolved" if ev.outcome == "better" else "not resolved",
             exploratory=exploratory,
             trained_models_only=trained_only,
             clusters_needed=needed,

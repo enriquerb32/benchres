@@ -3,7 +3,8 @@
 Full wording of the ten items summarized in Table 1 of the paper. Items 1, 2, 4 and 10 need only the test
 predictions and are implemented in `benchres`; item 3 needs only the layout of the test set
 (`calibrate_design`); item 5 also needs validation predictions; items 6-8 concern how models and labels are built.
-The choices in items 1-3, 7 and 9 should be written down before the analysis
+The choices in items 1-3, 7, 9 and 10 (whether a within-site metric is co-primary) should be written down before
+the analysis
 ([pre-analysis plan template](pre_analysis_plan_template.md)).
 
 1. **Say what is estimated, and fix one interval method in advance.** State whether the result refers to a single
@@ -26,26 +27,35 @@ The choices in items 1-3, 7 and 9 should be written down before the analysis
    tests, planning estimates that corrected for clustering were 0.51-0.93 of the empirical MDE, and a factor of two
    covered that shortfall on that one benchmark only.
 
-3. **Check the interval method by simulation.** Before relying on an interval method, simulate test sets with the
-   same size and clusters as the study under several plausible forms of dependence, with known true differences,
-   and keep a method whose 95 % intervals contain the true difference in about 95 % of them. This checks coverage
-   under the simulated forms of dependence; cluster sizes alone do not identify the dependence of the real data, so
-   the check is a stress test of the design, not a proof of coverage. The default scenarios of `calibrate_design`
-   span no dependence to strong dependence: shifts of the base rate and of both scorers' scores with standard
-   deviation 0.3 per cluster, a scorer-specific shift of 0.15 and a cluster x stratum shift of 0.25 (both scaled by
-   the correlation between the scorers), and AR(1) dependence of 0.5 between ordered clusters. A study can pass its
-   own `Scenario` values. Choose them so that the simulated cluster/iid ratio (about `mean_se_cr2 / mean_se_delong`)
-   reaches the upper end of the plausible range from historical or pilot data, not only the ratio observed on the
-   test set, which with few clusters is uncertain by a factor of about two. If no
-   method does, report the best one with its simulated coverage and treat its verdicts as exploratory. Fix the
-   cluster level in advance. If coverage falls below 0.93 under a plausible form of dependence, treat the verdicts as
-   exploratory and repeat them with coarser clusters, such as blocks of consecutive or neighboring clusters; state in
-   advance whether these verdicts are compared before or after the multiple-testing correction. Coarser clusters are
-   not a validated remedy: in the paper's simulations, four-week blocks restored coverage for the EUPPBench weeks,
-   but with 19 years, two-year blocks raised it only from 0.908 to 0.915 when correlated years combined with
-   year x station effects. Apply
-   multiple-testing corrections to its p-values; when a claim needs several metrics, apply the correction to their
-   joint p-value (the largest of them when the estimates share a sign).
+3. **Check the interval method by simulation.** Before relying on an interval method, simulate test sets with the same
+   size and clusters as the study under several plausible forms of dependence, with known true differences, and keep a
+   method whose 95 % intervals contain the true difference in about 95 % of them. This checks coverage under the
+   simulated forms of dependence; cluster sizes alone do not identify the dependence of the real data, so the check is
+   a stress test of the design, not a proof of coverage. The default scenarios of `calibrate_design` span no
+   dependence to strong dependence: shifts of the base rate and of both scorers' scores with standard deviation 0.3
+   per cluster, a scorer-specific shift of 0.15 and a cluster x stratum shift of 0.25 (both scaled by the correlation
+   between the scorers), and AR(1) dependence of 0.5 between ordered clusters. All of them are normal. With
+   `skewed=True` one more scenario lets a few clusters favor one scorer strongly (a margin effect with the skewness of
+   an exponential variable); it is off by default, so results of earlier versions do not change. The t interval of CR2
+   then misses mostly on one side. At the default strength of 0.15 the loss of coverage is small, and it grows with
+   `tau_margin` and with fewer clusters: on 19 clusters, a cluster/iid ratio of about 1.5 gave 0.944-0.947 and one of
+   about 2.4 gave 0.919-0.932. Set the strength from the plausible ratio, as explained next. A study can pass its own
+   `Scenario` values. Choose them so that the simulated cluster/iid ratio (about `mean_se_cr2 / mean_se_delong`)
+   reaches the upper end of the plausible range from historical or pilot data, not only the ratio observed on the test
+   set, which with few clusters is uncertain by a factor of about two. If no method does, report the best one with its
+   simulated coverage and treat its verdicts as exploratory. For a confirmatory analysis, take the base rates and the
+   dependence from training, validation or historical data and fix them, with the cluster level, before the test
+   labels are read; a calibration that uses the test labels (as the example of the paper does) is a diagnostic, and
+   its results are exploratory. The threshold of 0.93 is a tolerance chosen by the authors, not one derived from the
+   Monte Carlo error; report the number of simulated test sets and the Monte Carlo standard error. Within two standard
+   errors of 0.93, repeat once with more test sets; if the coverage is still as close, call it borderline. If coverage
+   falls below 0.93 under any plausible form of dependence, treat the verdicts as exploratory and repeat them with
+   coarser clusters, such as blocks of consecutive or neighboring clusters; state in advance whether these verdicts
+   are compared before or after the multiple-testing correction. Coarser clusters are not a validated remedy: in the
+   paper's simulations, four-week blocks brought the EUPPBench weeks back to about 0.93 only under moderate
+   dependence, and with 19 years, two-year blocks raised coverage only from 0.908 to 0.915 when correlated years
+   combined with year x station effects. Apply multiple-testing corrections to its p-values; when a claim needs several
+   metrics, apply the correction to their joint p-value (the largest of them when the estimates share a sign).
 
 4. **Separate seed variation from test-set variation.** Report how much results vary across training seeds
    separately from the uncertainty due to the choice of test cases. Claim that a training procedure is better only

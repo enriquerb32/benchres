@@ -100,6 +100,8 @@ class PairReport:
 
     ``resolved`` is about the models as trained. ``se_cr2_seeds``, ``ci_cr2_seeds`` and ``resolved_procedure`` are
     about the training procedures on this metric; they are ``None`` when the seed variance cannot be estimated.
+    ``ratio_cluster_iid`` and ``mde_primary`` are ``None``, and ``power`` is empty, when the standard error is zero, as
+    for two models that do not differ on any test case.
     """
 
     pair: str
@@ -113,9 +115,9 @@ class PairReport:
     resolved: bool
     ci_two_way: tuple[float, float]
     seeds_resampled: str
-    ratio_cluster_iid: float
+    ratio_cluster_iid: float | None
     mde_delong: float
-    mde_primary: float
+    mde_primary: float | None
     p_holm: float | None = None
     resolved_after_holm: bool | None = None
     se_cr2_seeds: float | None = None
@@ -182,7 +184,7 @@ def compare_pair(
     ci_seeds = None if sr is None else sr.ci(1 - a.alpha)
     n = int(np.asarray(y).size)
     power: dict[str, dict[str, float]] = {}
-    for d in a.power_deltas:
+    for d in a.power_deltas if cr.se_cr2 > 0 else ():
         row = {"at_this_test_set": power_t(d, cr.se_cr2, cr.df, a.alpha)}
         if a.n_target:
             row[f"at_n_{a.n_target}"] = power_t(d, cr.se_cr2 * np.sqrt(n / a.n_target), cr.df, a.alpha)
@@ -199,9 +201,9 @@ def compare_pair(
         resolved=bool(lo > 0 or hi < 0),
         ci_two_way=two_way,
         seeds_resampled="joint" if shared_seeds else "independent",
-        ratio_cluster_iid=cr.se_cr1 / cr.se_iid,
+        ratio_cluster_iid=cr.se_cr1 / cr.se_iid if cr.se_iid > 0 else None,
         mde_delong=float(mde(dl.se, a.alpha, a.power)),
-        mde_primary=mde_t(cr.se_cr2, cr.df, a.alpha, a.power),
+        mde_primary=mde_t(cr.se_cr2, cr.df, a.alpha, a.power) if cr.se_cr2 > 0 else None,
         se_cr2_seeds=None if sr is None else sr.se_cr2,
         ci_cr2_seeds=ci_seeds,
         resolved_procedure=None if ci_seeds is None else bool(ci_seeds[0] > 0 or ci_seeds[1] < 0),
@@ -263,6 +265,11 @@ def report(
     }
 
 
+def _or_na(value: float | None, spec: str) -> str:
+    """Format a number, or ``n/a`` for a quantity that needs a standard error above zero."""
+    return "n/a" if value is None else format(value, spec)
+
+
 def summary(result: Mapping[str, Any]) -> str:
     """Readable summary of :func:`report`, a few lines per pair.
 
@@ -278,7 +285,7 @@ def summary(result: Mapping[str, Any]) -> str:
         verdict = f"  resolved: {'yes' if r['resolved'] else 'no'}"
         if r["p_holm"] is not None:
             verdict += f"; after Holm: {'yes' if r['resolved_after_holm'] else 'no'} (p = {r['p_holm']:.3f})"
-        lines.append(f"{verdict}; smallest detectable difference (MDE): {r['mde_primary']:.3f}")
+        lines.append(f"{verdict}; smallest detectable difference (MDE): {_or_na(r['mde_primary'], '.3f')}")
         if r["ci_cr2_seeds"] is not None:
             s_lo, s_hi = r["ci_cr2_seeds"]
             lines.append(
@@ -375,7 +382,10 @@ def _passes(v: Verdict, rule: str) -> bool:
     """Whether the first model of the pair passes the gate ``rule``.
 
     For ``not-worse``, equivalence within the margin also passes: its intervals exclude a loss larger than the margin.
+    An exploratory verdict passes no rule: the design check says that its intervals cannot be relied on.
     """
+    if v.exploratory:
+        return False
     if rule == "not-worse" and v.outcome == "equivalent":
         return True
     if v.winner != v.a:
@@ -392,7 +402,10 @@ def _decide_all(
     metrics: list[str],
     design_coverage: float | None,
 ) -> dict[Pair, Verdict]:
-    """Verdicts of :func:`benchres.decide` for every pair: the declared family together, every other pair alone."""
+    """Verdicts of :func:`benchres.decide` for every pair: the declared family together, every other pair alone.
+
+    Pairs outside the family are decided before Holm only. A single pair without ``--family`` is a family of one.
+    """
     margin = _per_metric_arg("margin", a.margin)
     plan_for = _per_metric_arg("plan-for", a.plan_for)
     non_inferiority = a.non_inferiority or a.fail_unless == "not-worse"
@@ -425,6 +438,7 @@ def _decide_all(
                 {p: results[p] for p in group},
                 margin=margin,
                 non_inferiority=non_inferiority,
+                declared=group is family or (not a.family and len(a.pair) == 1),
                 plan_for=plan_for,
                 lower_is_better=lower,
                 alpha=a.alpha,
@@ -463,7 +477,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ap.add_argument("--pair", type=_pair, action="append", required=True, help="A:B, repeatable")
     ap.add_argument("--shared", type=_pair, action="append", default=[], help="pairs that share a fitted component")
-    ap.add_argument("--family", type=_pair, action="append", default=[], help="pairs of the Holm family")
+    ap.add_argument(
+        "--family",
+        type=_pair,
+        action="append",
+        default=[],
+        help="pairs of the declared Holm family; any other pair is reported before Holm only",
+    )
     ap.add_argument(
         "--deterministic", action="append", default=[], help="model without training randomness, repeatable"
     )
@@ -510,7 +530,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         choices=_GATES,
         default=None,
         help="gate (implies --decide): exit with status 1 unless the first model of every pair is better, better by "
-        "more than the margin (relevant), or not worse than the second by more than the margin (not-worse)",
+        "more than the margin (relevant), or not worse than the second by more than the margin (not-worse); with "
+        "--calibrate, a verdict marked exploratory never passes",
     )
     ap.add_argument("--out", default=None, help="write the report as JSON")
     a = ap.parse_args(argv)
@@ -545,8 +566,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         seeds_txt = "" if seeds is None else f" +seeds [{seeds[0]:+.3f},{seeds[1]:+.3f}]"
         print(
             f"{k:28s} d={r['delta']:+.4f}  CR2 [{lo:+.3f},{hi:+.3f}] p={r['p_primary']:.3f}"
-            f"{holm_txt}{seeds_txt}  DeLong p={r['p_delong']:.3f}  ratio {r['ratio_cluster_iid']:.2f}"
-            f"  MDE {r['mde_primary']:.3f} (DeLong {r['mde_delong']:.3f})"
+            f"{holm_txt}{seeds_txt}  DeLong p={r['p_delong']:.3f}  ratio {_or_na(r['ratio_cluster_iid'], '.2f')}"
+            f"  MDE {_or_na(r['mde_primary'], '.3f')} (DeLong {r['mde_delong']:.3f})"
         )
     if "within" in metrics and arc.strata is None:
         raise SystemExit("--metric within needs strata (--strata, or strata stored in the archive)")
@@ -581,8 +602,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(v)
         if a.fail_unless:
             failed = [f"{x}-{y}" for (x, y), v in verdicts.items() if not _passes(v, a.fail_unless)]
-            res["gate"] = {"rule": a.fail_unless, "passed": not failed, "failed": failed}
-            outcome = "pass" if not failed else "FAIL (" + ", ".join(failed) + ")"
+            exploratory = [f"{x}-{y}" for (x, y), v in verdicts.items() if v.exploratory]
+            res["gate"] = {
+                "rule": a.fail_unless,
+                "passed": not failed,
+                "failed": failed,
+                "exploratory": exploratory,
+            }
+            marked = [k + (" [exploratory]" if k in exploratory else "") for k in failed]
+            outcome = "pass" if not failed else "FAIL (" + ", ".join(marked) + ")"
             print(f"\ngate --fail-unless {a.fail_unless}: {outcome}")
             status = 1 if failed else 0
     if a.out:

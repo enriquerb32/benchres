@@ -27,7 +27,15 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.stats import t as student_t
 
 from benchres._io import dump_json
-from benchres._validation import as_clusters, as_labels, as_paired, as_score_matrix, check_open_unit
+from benchres._validation import (
+    as_clusters,
+    as_groups,
+    as_labels,
+    as_paired,
+    as_score_matrix,
+    check_open_unit,
+    check_two_per_class,
+)
 from benchres.auc import _rank_auc_unchecked, delong_components
 
 RandomState = np.random.Generator | int | None
@@ -226,6 +234,9 @@ class ClusterRobustResult:
     The influence values of the paired DeLong statistic are summed within clusters.
     ``se_cr1`` uses the ``G/(G-1)`` correction; ``se_cr2`` the Bell-McCaffrey (CR2)
     adjustment ``S_g / sqrt(1 - n_g/N)``, with ``df`` Bell-McCaffrey degrees of freedom.
+
+    Two models that do not differ on any test case have ``delta`` and every standard error equal to 0, the interval
+    ``(0, 0)`` and a p-value of 1: such a test set holds no evidence of a difference and gives no standard error.
     """
 
     delta: float
@@ -240,7 +251,9 @@ class ClusterRobustResult:
 
     @property
     def p_value(self) -> float:
-        """Two-sided p-value of the CR2 t statistic with ``df`` degrees of freedom."""
+        """Two-sided p-value of the CR2 t statistic with ``df`` degrees of freedom (1 if the models are identical)."""
+        if self.se_cr2 == 0:  # the limit of the t statistic: no difference on any case, or the same one on every case
+            return 1.0 if self.delta == 0 else 0.0
         return float(2.0 * student_t.sf(abs(self.delta) / self.se_cr2, self.df))
 
     def to_dict(self, level: float = 0.95) -> dict[str, Any]:
@@ -253,10 +266,21 @@ class ClusterRobustResult:
         return dump_json(self.to_dict(level), path)
 
 
+_ROUNDING = 1e-13
+"""Differences below this share of the metric's scale are rounding error."""
+
+
 def _cluster_robust(
-    delta: float, psi: NDArray[np.float64], groups: NDArray[np.generic], se_iid: float
+    delta: float, psi: NDArray[np.float64], groups: NDArray[np.generic], se_iid: float, scale: float = 1.0
 ) -> ClusterRobustResult:
-    """CR1 and CR2 standard errors from per-row influence values ``psi`` summed within clusters."""
+    """CR1 and CR2 standard errors from per-row influence values ``psi`` summed within clusters.
+
+    ``scale`` is the size of the metric's values (1 for an AUC). If no case differs by more than rounding error, as
+    when a model is compared with itself with its seeds in another order, the difference and its errors are 0;
+    otherwise the test statistic would be a ratio of two rounding errors.
+    """
+    if max(abs(delta), float(np.max(np.abs(psi))) * psi.size) <= _ROUNDING * scale:
+        delta, psi, se_iid = 0.0, np.zeros_like(psi), 0.0
     _, inv = np.unique(groups, return_inverse=True)
     s = np.bincount(inv, weights=psi)
     n_g = np.bincount(inv).astype(np.float64)
@@ -271,6 +295,7 @@ def cluster_robust_delta(
 ) -> ClusterRobustResult:
     """CR1 and CR2 (Bell-McCaffrey) inference for the difference of seed-mean AUCs, ``A - B``."""
     labels, mat_a, mat_b, groups = as_paired(y, scores_a, scores_b, clusters)
+    check_two_per_class(labels)
     ca, cb = delong_components(labels, mat_a).seed_mean(), delong_components(labels, mat_b).seed_mean()
     delta = float(ca.auc[0] - cb.auc[0])
     n_pos, n_neg = int(labels.sum()), int((~labels).sum())
@@ -318,7 +343,7 @@ def within_auc(y: ArrayLike, scores: ArrayLike, strata: ArrayLike) -> NDArray[np
     """
     labels = as_labels(y)
     mat = as_score_matrix(scores, labels.size)
-    groups = as_clusters(strata, labels.size)
+    groups = as_clusters(strata, labels.size, "strata")
     num, m_pairs = np.zeros(mat.shape[0]), 0.0
     for s in np.unique(groups):
         idx = np.flatnonzero(groups == s)
@@ -342,9 +367,8 @@ def cluster_robust_within_delta(
     when there is a single stratum.
     """
     labels, mat_a, mat_b, groups = as_paired(y, scores_a, scores_b, clusters)
-    st = np.asarray(strata)
-    if st.shape != labels.shape:
-        raise ValueError(f"strata must have shape {labels.shape}, got {st.shape}")
+    check_two_per_class(labels)
+    st = as_groups(strata, labels.size, "strata")
     wa, pa, _ = _within_components(labels, mat_a, st)
     wb, pb, _ = _within_components(labels, mat_b, st)
     psi = pa - pb
@@ -388,7 +412,8 @@ def cluster_robust_loss_delta(loss_a: ArrayLike, loss_b: ArrayLike, clusters: Ar
     d = la.mean(axis=0) - lb.mean(axis=0)
     delta = float(d.mean())
     psi = (d - delta) / n
-    return _cluster_robust(delta, psi, groups, float(np.sqrt((psi**2).sum() * n / (n - 1))))
+    scale = float(max(np.max(np.abs(la)), np.max(np.abs(lb))))
+    return _cluster_robust(delta, psi, groups, float(np.sqrt((psi**2).sum() * n / (n - 1))), scale)
 
 
 def with_seed_variance(

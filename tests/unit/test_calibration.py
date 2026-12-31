@@ -28,11 +28,28 @@ def test_default_scenarios() -> None:
     assert len(default_scenarios(ordered=True)) == 4
     full = default_scenarios(stratified=True, ordered=True, rho=0.99)
     assert len(full) == 6 and all(sc.rho == 0.99 for sc in full)
+    skewed = default_scenarios(stratified=True, ordered=True, rho=0.99, skewed=True)
+    assert skewed[:-1] == full and all(sc.tau_margin == sc.skew == 0.0 for sc in full)
+    assert skewed[-1].skew == 2.0 and skewed[-1].tau_margin == full[2].tau_specific
     assert full[2].tau_specific == pytest.approx(0.15 * np.sqrt(0.01 / 0.15))
     assert Scenario("x", tau_shared=0.3, tau_specific=0.4).score_sd == pytest.approx(np.sqrt(1.25))
+    assert Scenario("x", tau_margin=1.0).score_sd == pytest.approx(np.sqrt(1.25))
 
 
-@pytest.mark.parametrize("kw", [{"rho": 1.0}, {"rho": -0.1}, {"phi": 1.0}, {"tau_shared": -0.1}, {"tau_stratum": -1.0}])
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"rho": 1.0},
+        {"rho": -0.1},
+        {"phi": 1.0},
+        {"tau_shared": -0.1},
+        {"tau_stratum": -1.0},
+        {"tau_margin": -0.1},
+        {"skew": 2.0},  # no margin effect to be skewed
+        {"tau_margin": 0.1, "skew": 7.0},
+        {"tau_margin": 0.1, "skew": float("nan")},
+    ],
+)
 def test_scenario_rejects(kw: dict[str, float]) -> None:
     with pytest.raises(ValueError):
         Scenario("bad", **kw)
@@ -54,6 +71,52 @@ def test_population_auc_is_the_requested_one() -> None:
         design = cal._Design(clusters, 0.4, strata, signs)
         y, (a, b) = design.draw(np.random.default_rng(1), sc, mu)
         assert rank_auc(y, np.vstack([a, b])) == pytest.approx([0.75, 0.70], abs=0.01)
+
+
+@pytest.mark.parametrize("skew", [0.0, 2.0, -2.0])
+def test_population_auc_with_margin_effects(skew: float) -> None:
+    clusters = np.repeat(np.arange(20000), 4)
+    sc = Scenario("margin", 0.85, 0.3, 0.3, 0.1, 0.0, tau_margin=1.5, skew=skew)
+    design = cal._Design(clusters, 0.4, None, None)
+    y, (a, b) = design.draw(np.random.default_rng(1), sc, cal._class_means(sc, 0.70, 0.05))
+    assert rank_auc(y, np.vstack([a, b])) == pytest.approx([0.75, 0.70], abs=0.01)
+
+
+def test_skewed_effects_are_standardized() -> None:
+    z = np.random.default_rng(0).standard_normal(200_000)
+    assert cal._skewed(z, 0.0) is z
+    for skew in (0.5, 2.0, -2.0):
+        g = cal._skewed(z, skew)
+        assert g.mean() == pytest.approx(0.0, abs=0.01) and g.std() == pytest.approx(1.0, abs=0.02)
+        assert np.mean(g**3) == pytest.approx(skew, rel=0.05)
+        assert np.all(np.diff(g[np.argsort(z)]) >= 0)  # a monotone map keeps the AR(1) order of the clusters
+    assert cal._skewed(z, 2.0).min() >= -1.0  # a shifted exponential
+    assert cal._class_mean(Scenario("x", tau_margin=1.0, skew=0.01), 0.8, 1.0) == pytest.approx(
+        cal._class_mean(Scenario("x", tau_margin=1.0), 0.8, 1.0), abs=1e-3
+    )
+
+
+def test_margin_effect_moves_the_scorers_in_opposite_directions() -> None:
+    sc = Scenario("margin only", 0.0, tau_margin=50.0, skew=2.0)
+    y, (a, b) = cal._Design(YEARS, 0.5, None, None).draw(np.random.default_rng(0), sc, (0.0, 0.0))
+    gap = [[s[y & (u == YEARS)].mean() - s[~y & (u == YEARS)].mean() for u in range(19)] for s in (a, b)]
+    assert np.corrcoef(gap)[0, 1] < -0.99
+
+
+def test_skew_lowers_the_coverage_of_cr2() -> None:
+    kw = {"tau_prevalence": 0.3, "tau_shared": 0.3, "tau_margin": 0.4}
+    sc = [Scenario("normal", 0.85, **kw), Scenario("skewed", 0.85, **kw, skew=4.0)]
+    normal, skewed = calibrate_design(YEARS, 0.4, scenarios=sc, deltas=[0.0], reps=600, random_state=1)
+    assert abs(normal.coverage_cr2 - 0.95) < 4 * normal.mc_se
+    assert skewed.coverage_cr2 < normal.coverage_cr2 - 0.03
+    assert skewed.mean_se_cr2 > 2 * skewed.mean_se_delong
+
+
+def test_skewed_is_opt_in() -> None:
+    kw = {"deltas": [0.0], "reps": 20, "random_state": 2}
+    plain, more = calibrate_design(YEARS, 0.4, **kw), calibrate_design(YEARS, 0.4, skewed=True, **kw)
+    assert more[: len(plain)] == plain and [r.scenario for r in more[len(plain) :]] == ["skewed cluster effects"]
+    assert "favor one scorer in few years" in cal.coverage_table(more, cluster="year")
 
 
 def test_signs_give_opposite_stratum_effects() -> None:

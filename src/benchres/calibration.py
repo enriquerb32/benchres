@@ -9,12 +9,19 @@ Mechanism, per replication, for case ``i`` in cluster ``u`` and stratum ``s`` an
 
     y_i     ~ Bernoulli(logit^-1(logit(prevalence_i) + tau_prevalence a_u))
     S_{k,i} = mu_k y_i + e_{k,i} + tau_shared w_u + tau_specific v_{k,u} + tau_stratum h_{k,u,s}
+              + sign_k tau_margin (y_i - 1/2) g_u,    sign_A = +1, sign_B = -1
 
-All effects are standard normal; ``e_A`` and ``e_B`` have correlation ``rho``; cluster effects follow an AR(1) process
-with coefficient ``phi`` over the sorted cluster labels. A positive and a negative of a population of new, independent
-clusters come from different clusters, so the AUC of scorer ``k`` is
-``Phi(mu_k / sqrt(2 (1 + tau_shared^2 + tau_specific^2 + tau_stratum^2)))``, pooled and within strata; ``mu_k`` is set
-so that it equals the requested value exactly.
+All effects but ``g`` are standard normal; ``e_A`` and ``e_B`` have correlation ``rho``; cluster effects follow an AR(1)
+process with coefficient ``phi`` over the sorted cluster labels. ``g`` widens the margin between the classes for one
+scorer and narrows it for the other. It has mean 0, variance 1 and skewness ``skew``: a standardized gamma variable
+(exponential at 2), normal at 0. With a positive skew, scorer ``A`` gains much in a few clusters and loses a little in
+the others. The two scorers share one ``g`` because the skewness of two independent draws would cancel in their
+difference.
+
+A positive and a negative of a population of new, independent clusters come from different clusters, so without skew the
+AUC of scorer ``k`` is ``Phi(mu_k / sqrt(2 (1 + tau_shared^2 + tau_specific^2 + tau_stratum^2 + tau_margin^2 / 4)))``,
+pooled and within strata; with skew it is an integral over the sum of two independent ``g``. ``mu_k`` is set so that the
+AUC equals the requested value.
 
 The result says whether an interval is calibrated *under the simulated scenarios*. It does not show that the
 dependence of real models has that form, and it is a check of designs with one grouping: cases in several crossed
@@ -30,11 +37,12 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.special import expit, logit
+from scipy.optimize import brentq
+from scipy.special import expit, gammaincinv, logit, ndtr
 from scipy.stats import norm
 
 from benchres._io import dump_json
-from benchres._validation import as_clusters, as_labels, check_open_unit
+from benchres._validation import as_clusters, as_groups, as_labels, check_open_unit
 from benchres.resampling import (
     ClusterRobustResult,
     RandomState,
@@ -45,11 +53,16 @@ from benchres.resampling import (
 
 _RHO_REF = 0.85
 _MAX_DISCARDED = 10  # give up when fewer than one replication in this many is usable
+_MAX_SKEW = 6.0  # beyond it a gamma effect is almost constant in nearly every cluster
+_QUANTILES = (np.arange(20_000) + 0.5) / 20_000  # midpoint rule for the AUC under skewed effects
 
 
 @dataclass(frozen=True)
 class Scenario:
-    """Dependence between the cases of a cluster (see the module docstring); all effects are zero by default."""
+    """Dependence between the cases of a cluster (see the module docstring); all effects are zero by default.
+
+    ``skew`` is the skewness of the margin effect, so it needs ``tau_margin > 0``.
+    """
 
     name: str
     rho: float = _RHO_REF
@@ -58,22 +71,58 @@ class Scenario:
     tau_specific: float = 0.0
     tau_stratum: float = 0.0
     phi: float = 0.0
+    tau_margin: float = 0.0
+    skew: float = 0.0
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.rho < 1.0:
             raise ValueError(f"rho must be in [0, 1), got {self.rho}")
         if not -1.0 < self.phi < 1.0:
             raise ValueError(f"phi must be in (-1, 1), got {self.phi}")
-        if min(self.tau_prevalence, self.tau_shared, self.tau_specific, self.tau_stratum) < 0:
+        if min(self.tau_prevalence, self.tau_shared, self.tau_specific, self.tau_stratum, self.tau_margin) < 0:
             raise ValueError("standard deviations must not be negative")
+        if not abs(self.skew) <= _MAX_SKEW:
+            raise ValueError(f"skew must be in [-{_MAX_SKEW:g}, {_MAX_SKEW:g}], got {self.skew}")
+        if self.skew != 0.0 and self.tau_margin == 0.0:
+            raise ValueError("skew is the skewness of the margin effect: it needs tau_margin > 0")
 
     @property
     def score_sd(self) -> float:
         """Standard deviation of a score of one class over new clusters."""
-        return float(np.sqrt(1.0 + self.tau_shared**2 + self.tau_specific**2 + self.tau_stratum**2))
+        shifts = self.tau_shared**2 + self.tau_specific**2 + self.tau_stratum**2
+        return float(np.sqrt(1.0 + shifts + self.tau_margin**2 / 4.0))
 
 
-def default_scenarios(stratified: bool = False, ordered: bool = False, rho: float = _RHO_REF) -> list[Scenario]:
+def _skewed(z: NDArray[np.float64], skew: float) -> NDArray[np.float64]:
+    """Map standard normal values to a standardized gamma variable with this skewness (mirrored if negative)."""
+    if skew == 0.0:
+        return z
+    side, shape = np.sign(skew), 4.0 / skew**2
+    out: NDArray[np.float64] = side * (gammaincinv(shape, ndtr(side * z)) - shape) / np.sqrt(shape)
+    return out
+
+
+def _class_mean(sc: Scenario, auc: float, sign: float) -> float:
+    """``mu_k`` that gives a scorer this AUC over new clusters; ``sign`` is that of its margin effect."""
+    if sc.skew == 0.0:
+        return float(np.sqrt(2.0)) * sc.score_sd * float(norm.ppf(auc))
+    # the margins of the positive's and the negative's clusters add up: the sum of two gammas is a gamma
+    side, shape = float(np.sign(sc.skew)), 4.0 / sc.skew**2
+    total = side * (gammaincinv(2.0 * shape, _QUANTILES) - 2.0 * shape) / np.sqrt(shape)
+    shift = sign * sc.tau_margin / 2.0 * total
+    sd = float(np.sqrt(2.0 * (sc.score_sd**2 - sc.tau_margin**2 / 4.0)))
+    bound = sd * (abs(float(norm.ppf(auc))) + 1.0) + float(np.abs(shift).max())
+    return float(brentq(lambda mu: float(ndtr((mu + shift) / sd).mean()) - auc, -bound, bound, xtol=1e-12))
+
+
+def _class_means(sc: Scenario, auc: float, delta: float) -> tuple[float, float]:
+    """``(mu_A, mu_B)`` for AUCs of ``auc + delta`` and ``auc``."""
+    return _class_mean(sc, auc + delta, 1.0), _class_mean(sc, auc, -1.0)
+
+
+def default_scenarios(
+    stratified: bool = False, ordered: bool = False, rho: float = _RHO_REF, skewed: bool = False
+) -> list[Scenario]:
     """Scenarios of the paper's calibration: from independent cases to the one that defeats every interval.
 
     Parameters
@@ -85,6 +134,10 @@ def default_scenarios(stratified: bool = False, ordered: bool = False, rho: floa
     rho:
         Correlation between the two scorers. Scorer-specific effects are scaled by ``sqrt((1 - rho) / 0.15)``, which
         keeps the balance between dependent and independent noise in the difference.
+    skewed:
+        Add an effect that favors one scorer in a few clusters only (``tau_margin`` 0.15, scaled as above, with the
+        skewness of an exponential variable). CR2 then misses mostly on one side; the loss of coverage is small at this
+        strength and grows with ``tau_margin``, so pass a :class:`Scenario` whose cluster/iid ratio is plausible.
     """
     if not 0.0 <= rho < 1.0:
         raise ValueError(f"rho must be in [0, 1), got {rho}")
@@ -101,6 +154,8 @@ def default_scenarios(stratified: bool = False, ordered: bool = False, rho: floa
         out.append(Scenario("AR(1), scorer-specific", rho, 0.3, 0.3, tm, 0.0, 0.5))
     if stratified and ordered:
         out.append(Scenario("AR(1), cluster x stratum", rho, 0.3, 0.3, tm, tc, 0.5))
+    if skewed:
+        out.append(Scenario("skewed cluster effects", rho, 0.3, 0.3, tau_margin=tm, skew=2.0))
     return out
 
 
@@ -150,9 +205,7 @@ class CalibrationRow:
 def stratum_base_rates(y: ArrayLike, strata: ArrayLike) -> NDArray[np.float64]:
     """Return the base rate of each case's stratum, to pass as ``prevalence``; every stratum needs both classes."""
     labels = as_labels(y)
-    st = np.asarray(strata)
-    if st.shape != labels.shape:
-        raise ValueError(f"strata must have shape {labels.shape}, got {st.shape}")
+    st = as_groups(strata, labels.size, "strata")
     _, inv = np.unique(st, return_inverse=True)
     rates: NDArray[np.float64] = np.bincount(inv, weights=labels) / np.bincount(inv)
     if np.any((rates <= 0.0) | (rates >= 1.0)):
@@ -185,9 +238,7 @@ class _Design:
         self.n_strata = 1
         self.sign: NDArray[np.float64] | None = None
         if strata is not None:
-            self.strata = np.asarray(strata)
-            if self.strata.shape != (self.n,):
-                raise ValueError(f"strata must have shape ({self.n},), got {self.strata.shape}")
+            self.strata = as_groups(strata, self.n, "strata")
             labels, self.s = np.unique(self.strata, return_inverse=True)
             self.n_strata = int(labels.size)
             if stratum_signs is not None:
@@ -212,9 +263,11 @@ class _Design:
         """Labels and the scores of the two scorers of one simulated test set."""
         # with signs, one draw per scorer and cluster enters the strata with opposite signs; else one per stratum
         per_scorer = 1 if self.sign is not None else self.n_strata
-        fx = self._cluster_effects(rng, sc.phi, 4 + 2 * per_scorer)
+        # the margin effect takes a row of its own at the end, so scenarios without it draw the same numbers as before
+        fx = self._cluster_effects(rng, sc.phi, 4 + 2 * per_scorer + int(sc.tau_margin > 0))
         y: NDArray[np.bool_] = rng.random(self.n) < expit(self.base + sc.tau_prevalence * fx[0, self.u])
         z = rng.standard_normal(self.n)
+        margin = sc.tau_margin * (y - 0.5) * _skewed(fx[-1], sc.skew)[self.u] if sc.tau_margin > 0 else 0.0
         scores = []
         for k in range(2):
             e = np.sqrt(sc.rho) * z + np.sqrt(1.0 - sc.rho) * rng.standard_normal(self.n)
@@ -226,6 +279,7 @@ class _Design:
                 + sc.tau_shared * fx[1, self.u]
                 + sc.tau_specific * fx[2 + k, self.u]
                 + sc.tau_stratum * strat
+                + (margin if k == 0 else -margin)
             )
         return y, scores
 
@@ -271,8 +325,7 @@ def _iid_interval(r: ClusterRobustResult, z: float) -> tuple[float, float]:
 def _run_cell(
     design: _Design, sc: Scenario, auc: float, delta: float, reps: int, level: float, rng: np.random.Generator
 ) -> CalibrationRow:
-    scale = float(np.sqrt(2.0)) * sc.score_sd
-    mu = (scale * float(norm.ppf(auc + delta)), scale * float(norm.ppf(auc)))
+    mu = _class_means(sc, auc, delta)
     z = float(norm.ppf(0.5 + level / 2.0))
     cr2, iid, cr2_w, iid_w = (_Tally(delta) for _ in range(4))
     pooled: list[ClusterRobustResult] = []
@@ -329,6 +382,7 @@ def calibrate_design(
     auc: float = 0.70,
     deltas: Iterable[float] = (0.0, 0.02),
     ordered: bool = False,
+    skewed: bool = False,
     stratum_signs: Mapping[str, float] | None = None,
     reps: int = 1000,
     level: float = 0.95,
@@ -351,6 +405,8 @@ def calibrate_design(
         AUC of scorer ``B`` for new clusters and the true differences ``A - B`` to simulate.
     ordered:
         Whether the sorted cluster labels are consecutive (adds AR(1) scenarios to the default ones).
+    skewed:
+        Add to the default scenarios an effect that favors one scorer in a few clusters only.
     stratum_signs:
         Optional ``+1``/``-1`` per stratum (keyed by ``str(stratum)``): the stratum effect of a scorer is then one draw
         per cluster with these signs, so that strata move in opposite directions, instead of one draw per stratum.
@@ -369,7 +425,7 @@ def calibrate_design(
     if reps < 2:
         raise ValueError(f"reps must be at least 2, got {reps}")
     design = _Design(clusters, prevalence, strata, stratum_signs)
-    todo = default_scenarios(strata is not None, ordered) if scenarios is None else list(scenarios)
+    todo = default_scenarios(strata is not None, ordered, skewed=skewed) if scenarios is None else list(scenarios)
     grid = list(deltas)
     for d in grid:
         check_open_unit(auc + d, "auc + delta")
@@ -394,6 +450,7 @@ def coverage_table(
         "cluster x stratum effects": f"differ between {strata}",
         "AR(1), scorer-specific": "AR(1), favor one scorer",
         "AR(1), cluster x stratum": f"AR(1), differ between {strata}",
+        "skewed cluster effects": f"favor one scorer in few {cluster}s",
     }
     cells: dict[str, dict[float, CalibrationRow]] = {}
     for r in rows:
