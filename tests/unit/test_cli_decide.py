@@ -151,3 +151,64 @@ def test_within_needs_strata(tmp_path: Path) -> None:
     save_scores(path, d["y"], d["years"], {"A": d["A"], "B": d["B"]})
     with pytest.raises(SystemExit, match="needs strata"):
         _main([str(path), "--pair", "A:B", "--metric", "within"])
+
+
+def test_exploratory_verdict_never_passes_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # before: the gate ignored the design check and let an exploratory verdict through
+    import dataclasses
+
+    real = rp.calibrate_design
+    path, out = _clear(tmp_path), tmp_path / "g.json"
+    for coverage, status in ((0.80, 1), (0.95, 0)):
+        monkeypatch.setattr(
+            rp,
+            "calibrate_design",
+            lambda *a, c=coverage, **k: [dataclasses.replace(r, coverage_cr2=c) for r in real(*a, **{**k, "reps": 5})],
+        )
+        for rule in (["better"], ["relevant", "--margin", "0.01"], ["not-worse", "--margin", "0.01"]):
+            args = [str(path), "--pair", "NEW:OLD", "--calibrate", "--fail-unless", *rule, "--out", str(out)]
+            assert _main(args) == status
+            res = json.loads(out.read_text(encoding="utf-8"))
+            assert res["decide"]["NEW-OLD"]["outcome"] == "better"
+            assert res["gate"]["exploratory"] == (["NEW-OLD"] if status else [])
+            text = capsys.readouterr().out
+            assert ("FAIL (NEW-OLD [exploratory])" in text) is bool(status)
+
+
+def test_pairs_outside_the_family_are_before_holm_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path, out = _clear(tmp_path), tmp_path / "v.json"
+    two = ["--pair", "NEW:OLD", "--pair", "NEW:DET", "--deterministic", "DET", "--decide", "--out", str(out)]
+    for family, after in (
+        (["--family", "NEW:OLD"], ("resolved", "not applied")),
+        ([], ("not applied", "not applied")),  # several pairs and no family declared
+        (["--family", "NEW:OLD", "--family", "NEW:DET"], ("resolved", "resolved")),
+    ):
+        _main([str(path), *two, *family])
+        v = json.loads(out.read_text(encoding="utf-8"))["decide"]
+        assert (v["NEW-OLD"]["after_holm"], v["NEW-DET"]["after_holm"]) == after
+        assert (v["NEW-DET"]["p_holm"] is None) is (after[1] == "not applied")
+    assert "before Holm only (outside the declared family)" in capsys.readouterr().out
+    _main([str(path), "--pair", "NEW:OLD", "--decide", "--out", str(out)])  # one pair alone is a family of one
+    assert json.loads(out.read_text(encoding="utf-8"))["decide"]["NEW-OLD"]["after_holm"] == "resolved"
+
+
+def test_identical_models_and_missing_clusters_on_the_command_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, d = tmp_path / "same.npz", make_data()
+    save_scores(path, d["y"], d["years"], {"A": d["A"], "A2": d["A"], "B": d["B"]})
+    args = ["--pair", "A:A2", "--pair", "A:B", "--metric", "auc", "--metric", "zero_one", "--decide"]
+    assert _main([str(path), *args, "--out", str(tmp_path / "o.json")]) == 0
+    text = capsys.readouterr().out
+    assert "ratio n/a" in text and "MDE n/a" in text and "A and A2 do not differ on any test case." in text
+    pair = json.loads((tmp_path / "o.json").read_text(encoding="utf-8"))["pairs"]["A-A2"]
+    assert (pair["p_primary"], pair["mde_primary"], pair["ratio_cluster_iid"], pair["power"]) == (1.0, None, None, {})
+
+    csv_path = tmp_path / "p.csv"
+    rows = ["case,cluster,label,model,seed,score"]
+    rows += [f"{i},{'' if i < 2 else i // 4},{i % 2},{m},0,{0.01 * i}" for m in "AB" for i in range(12)]
+    csv_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="4 of 24 labels are missing"):  # two cases, one row per model
+        _main([str(csv_path), "--pair", "A:B"])

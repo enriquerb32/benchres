@@ -34,7 +34,7 @@ from scipy.special import expit, logit
 from scipy.stats import norm
 
 from benchres._io import dump_json
-from benchres._validation import as_clusters, as_labels, check_open_unit
+from benchres._validation import as_clusters, as_groups, as_labels, check_open_unit
 from benchres.resampling import (
     ClusterRobustResult,
     RandomState,
@@ -150,9 +150,7 @@ class CalibrationRow:
 def stratum_base_rates(y: ArrayLike, strata: ArrayLike) -> NDArray[np.float64]:
     """Return the base rate of each case's stratum, to pass as ``prevalence``; every stratum needs both classes."""
     labels = as_labels(y)
-    st = np.asarray(strata)
-    if st.shape != labels.shape:
-        raise ValueError(f"strata must have shape {labels.shape}, got {st.shape}")
+    st = as_groups(strata, labels.size, "strata")
     _, inv = np.unique(st, return_inverse=True)
     rates: NDArray[np.float64] = np.bincount(inv, weights=labels) / np.bincount(inv)
     if np.any((rates <= 0.0) | (rates >= 1.0)):
@@ -185,9 +183,7 @@ class _Design:
         self.n_strata = 1
         self.sign: NDArray[np.float64] | None = None
         if strata is not None:
-            self.strata = np.asarray(strata)
-            if self.strata.shape != (self.n,):
-                raise ValueError(f"strata must have shape ({self.n},), got {self.strata.shape}")
+            self.strata = as_groups(strata, self.n, "strata")
             labels, self.s = np.unique(self.strata, return_inverse=True)
             self.n_strata = int(labels.size)
             if stratum_signs is not None:

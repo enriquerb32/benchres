@@ -18,7 +18,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.stats import norm, rankdata
 
-from benchres._validation import as_labels, as_score_matrix, check_open_unit
+from benchres._validation import as_labels, as_score_matrix, check_open_unit, check_two_per_class
 
 _MIN_VARIANCE = 1e-18
 
@@ -115,7 +115,9 @@ def delong_covariance(y: ArrayLike, scores: ArrayLike) -> tuple[NDArray[np.float
     Test rows are treated as independent; with clustered test data (for example,
     station-months grouped by year) compare with :func:`~benchres.cluster_bootstrap_delta`.
     """
-    comp = delong_components(y, scores)
+    labels = as_labels(y)
+    check_two_per_class(labels)
+    comp = delong_components(labels, scores)
     return comp.auc, _covariance(comp)
 
 
@@ -173,6 +175,7 @@ def paired_delong(y: ArrayLike, scores_a: ArrayLike, scores_b: ArrayLike) -> Pai
     is computed, so the seeds are treated as fixed.
     """
     labels = as_labels(y)
+    check_two_per_class(labels)
     comp_a = delong_components(labels, scores_a)
     comp_b = delong_components(labels, scores_b)
     mean_a, mean_b = comp_a.seed_mean(), comp_b.seed_mean()

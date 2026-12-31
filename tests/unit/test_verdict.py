@@ -356,3 +356,51 @@ def test_readme_example_output_is_current():
     with contextlib.redirect_stdout(buf):
         exec(code, {})
     assert buf.getvalue().rstrip("\n") == shown
+
+
+# ------------------------------------------------------------------ outside the declared family; identical models
+
+
+def test_outside_the_declared_family_is_before_holm_only():
+    fam = {("A", "B"): {"m": r_p(0.05, 0.001)}}
+    v = one(fam, declared=False)
+    assert v.outcome == "better" and (v.before_holm, v.after_holm) == ("resolved", "not applied")
+    assert v.p_holm is None and v.p_joint == pytest.approx(0.001) and "outside_family" in v.codes
+    assert v.headline == "A is better than B before Holm only (outside the declared family)."
+    assert v.label == "resolved before Holm; outside the declared family, so Holm is not applied"
+    assert "after Holm" not in str(v)
+    assert one(fam).after_holm == "resolved" and "outside_family" not in one(fam).codes
+
+    w = one({("A", "B"): {"m": r_p(0.05, 0.5)}}, declared=False)
+    assert (w.outcome, w.before_holm, w.after_holm) == ("inconclusive", "not resolved", "not applied")
+    with pytest.raises(ValueError, match="decided alone"):
+        decide({**fam, ("A", "C"): {"m": r_p(0.05, 0.001)}}, declared=False)
+
+
+def test_identical_models_do_not_stop_the_family():
+    same = r_se(0.0, 0.0)
+    fam = {("A", "A2"): {"auc": same, "brier": same}, ("A", "B"): {"auc": r_p(0.05, 0.001), "brier": r_p(0.05, 0.002)}}
+    out = decide(fam, margin=0.01, n_clusters=20)
+    v, w = out["A", "A2"], out["A", "B"]
+    assert w.outcome == "better" and w.p_holm == pytest.approx(0.004)
+    assert v.outcome == "equivalent" and v.p_joint == 1.0 and "identical" in v.codes
+    assert [e.mde for e in v.metrics] == [None, None] and v.clusters_needed is None
+    assert "auc: A and A2 do not differ on any test case." in v.reasons
+
+    alone = one({("A", "A2"): {"auc": same}}, n_clusters=20, plan_for=0.02)
+    assert alone.outcome == "inconclusive" and alone.clusters_needed is None
+    assert "clusters_needed" not in alone.codes and "holds no evidence" in str(alone)
+
+
+def test_one_identical_metric_leaves_the_others_planned():
+    # accuracy can agree on every case while the AUC differs
+    fam = {("A", "B"): {"auc": r_se(0.01, 0.02), "zero_one": r_se(0.0, 0.0)}}
+    v = one(fam, lower_is_better=["zero_one"], n_clusters=20, plan_for=0.02)
+    assert v.outcome == "inconclusive" and "identical" not in v.codes
+    assert v.clusters_needed == clusters_needed(0.02, DF, 20, 0.02)
+    assert "on auc" in v.reasons[-1] and "detects true differences of about" in str(v)
+
+
+def test_zero_standard_error_with_a_difference():
+    v = one({("A", "B"): {"auc": r_se(0.5, 0.0)}})
+    assert v.outcome == "better" and v.metrics[0].mde is None and "zero standard error" in v.reasons[0]

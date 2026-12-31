@@ -41,6 +41,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from benchres._validation import as_groups
 from benchres._version import __version__
 from benchres.collect import SCHEMA, ScoreArchive, load_scores
 
@@ -74,6 +75,12 @@ def _column(table: Any, name: str, role: str) -> NDArray[Any]:
     except (KeyError, IndexError):
         raise KeyError(f"column {name!r} ({role}) not in the table") from None
     return np.asarray(col)
+
+
+def _groups(table: Any, name: str, role: str) -> NDArray[Any]:
+    """Return a column of cluster or stratum labels; a missing label is an error."""
+    values = _column(table, name, role)
+    return as_groups(values, values.size, f"column {name!r} ({role})")
 
 
 def _first_order(values: NDArray[Any]) -> tuple[NDArray[Any], NDArray[np.intp]]:
@@ -110,7 +117,8 @@ def from_long(
 
     ``table`` is anything indexed by column name: a ``dict`` of sequences, a pandas or polars data frame, or a
     ``pyarrow`` table. Cases and models keep their order of first appearance; seeds are sorted. Labels must be 0 or 1.
-    Every (model, seed) pair must score every case exactly once: benchres does not handle missing predictions.
+    Every (model, seed) pair must score every case exactly once: benchres does not handle missing predictions. A
+    missing cluster or stratum label (an empty cell or NaN) is an error.
     """
     case_ids, pos = _first_order(_column(table, case, "case"))
     n = case_ids.size
@@ -118,8 +126,8 @@ def from_long(
     if not np.isin(y, (0, 1)).all():
         raise ValueError("labels must be 0 or 1")
     y = y.astype(np.int64)
-    clusters = _per_case(_column(table, cluster, "cluster"), pos, n, "cluster")
-    strata_arr = None if strata is None else _per_case(_column(table, strata, "strata"), pos, n, "stratum")
+    clusters = _per_case(_groups(table, cluster, "cluster"), pos, n, "cluster")
+    strata_arr = None if strata is None else _per_case(_groups(table, strata, "strata"), pos, n, "stratum")
     rates = None
     if base_rate is not None:
         rates = _per_case(_column(table, base_rate, "base_rate").astype(np.float64), pos, n, "base rate")
@@ -201,7 +209,10 @@ def from_xarray(
     def along_case(var: str | None) -> NDArray[Any] | None:
         return None if var is None else np.asarray(ds[var].transpose(case_dim).values)
 
-    clusters = np.asarray(ds[cluster].transpose(case_dim).values)
+    clusters = as_groups(ds[cluster].transpose(case_dim).values, y.size, f"variable {cluster!r} (cluster)")
+    strata_arr = along_case(strata)
+    if strata_arr is not None:
+        strata_arr = as_groups(strata_arr, y.size, f"variable {strata!r} (strata)")
     rates = along_case(base_rate)
     if rates is not None:
         rates = rates.astype(np.float64)
@@ -210,7 +221,7 @@ def from_xarray(
     keys = {"labels": label, "clusters": cluster, "strata": strata, "base_rates": base_rate}
     meta = {"schema": SCHEMA, "benchres_version": __version__, "keys": keys, "models": names, "format": "xarray"}
     scores = {name: values[k] for k, name in enumerate(names)}
-    return ScoreArchive(y.astype(np.int64), clusters, scores, along_case(strata), rates, meta)
+    return ScoreArchive(y.astype(np.int64), clusters, scores, strata_arr, rates, meta)
 
 
 def _open_xarray(path: Path, kind: str) -> Any:

@@ -149,12 +149,14 @@ case,cluster,label,model,seed,score
 
 NetCDF (`.nc`) and Zarr (`.zarr`) datasets hold the labels and clusters along a `case` dimension and the scores as one
 variable over `(model, seed, case)` (`benchres[xarray]`). In Python, `read_long(path)` returns the same archive as
-`load_scores`.
+`load_scores`. In every format, a missing cluster label is an error.
 
 `--decide` prints the verdict of `decide` for every pair, with the `--metric` list as co-primary metrics, and writes it,
 codes included, with `--out`. `--fail-unless better` (or `relevant`, better by more than the margin, or `not-worse`)
 makes the command a gate: it exits with status 1 unless the first model of every pair passes, so a pipeline can
-refuse to promote a model that the test set does not show to be better.
+refuse to promote a model that the test set does not show to be better. With `--calibrate`, a verdict marked exploratory
+never passes; raise `--reps` so that simulation error does not decide. Name the pairs of the declared family with
+`--family`: with several pairs, those not named are reported before Holm only.
 
 ```bash
 python -m benchres.report predictions.parquet --pair NEW:PROD --metric auc --metric log \

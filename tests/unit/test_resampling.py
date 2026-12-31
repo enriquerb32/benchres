@@ -9,7 +9,10 @@ from benchres import (
     bell_mccaffrey_df,
     cluster_bootstrap_aucs,
     cluster_bootstrap_delta,
+    cluster_robust_brier_delta,
     cluster_robust_delta,
+    cluster_robust_loss_delta,
+    cluster_robust_within_delta,
     jackknife_delta,
     paired_delong,
     percentile_ci,
@@ -279,3 +282,34 @@ def test_cluster_robust_loss_delta_rejects_bad_input() -> None:
         cluster_robust_loss_delta(np.r_[np.inf, np.ones(19)], np.ones(20), g)
     with pytest.raises(ValueError, match="same number of cases"):
         cluster_robust_loss_delta(np.ones((2, 2, 5)), np.ones((2, 2, 5)), g)
+
+
+def test_identical_models_have_no_evidence_and_no_error(clustered: tuple[np.ndarray, ...]) -> None:
+    # before: ZeroDivisionError, or, with the seeds in another order, the p-value of a ratio of rounding errors
+    y, a, _, g = clustered
+    p = 1 / (1 + np.exp(-a))
+    strata = np.arange(y.size) % 2
+    for other in (p, p[::-1]):
+        for res in (
+            cluster_robust_delta(y, p, other, g),
+            cluster_robust_within_delta(y, p, other, strata, g),
+            cluster_robust_brier_delta(y, p, other, g),
+            cluster_robust_loss_delta(1e6 * p, 1e6 * other, g),
+        ):
+            assert (res.delta, res.se_iid, res.se_cr1, res.se_cr2) == (0.0, 0.0, 0.0, 0.0)
+            assert res.ci() == (0.0, 0.0) and res.p_value == 1.0
+            assert res.to_dict()["resolved"] is False
+
+
+def test_small_differences_are_not_taken_for_rounding() -> None:
+    rng = np.random.default_rng(0)
+    loss, g = rng.random((2, 60)) * 1e-9, np.repeat(np.arange(6), 10)
+    big, small = cluster_robust_loss_delta(1e9 * loss[0], 1e9 * loss[1], g), cluster_robust_loss_delta(*loss, g)
+    assert small.se_cr2 == pytest.approx(1e-9 * big.se_cr2) and small.p_value == pytest.approx(big.p_value)
+
+
+def test_the_same_difference_on_every_case_has_p_zero() -> None:
+    # a perfect model against a constant one: the interval (0.5, 0.5) excludes zero, and so does the p-value
+    y, g = np.tile([0, 1], 10), np.repeat(np.arange(5), 4)
+    res = cluster_robust_delta(y, y.astype(float), np.full(20, 0.5), g)
+    assert res.delta == 0.5 and res.se_cr2 == 0.0 and res.p_value == 0.0

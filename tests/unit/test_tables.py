@@ -114,6 +114,8 @@ def test_coerce_types() -> None:
     [
         ({"label": [1, 0, 0, 0]}, "single label"),
         ({"cluster": [1, 2, 3, 2]}, "single cluster"),
+        ({"cluster": [1.0, np.nan, 1.0, np.nan]}, r"column 'cluster' \(cluster\): 2 of 4 labels are missing"),
+        ({"cluster": ["1", "", "1", ""]}, r"column 'cluster' \(cluster\): 2 of 4 labels are missing"),
         ({"label": [2, 0, 2, 0]}, "labels must be 0 or 1"),
         ({"seed": [0, 0, 0, 1]}, "every seed must score every case exactly once"),
         ({"case": ["a", "a", "a", "b"]}, "single label"),

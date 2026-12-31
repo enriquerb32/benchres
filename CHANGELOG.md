@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+No number changes for complete data and models that differ. Five defects fixed:
+
+- Missing cluster or stratum labels (NaN, NaT, `None`, `pandas.NA`, empty cells of a table) are an error. Before, all
+  of them formed one more cluster, without a warning, and the interval was wrong.
+- `--fail-unless` never passes a verdict that `--calibrate` marks as exploratory. Before, the gate ignored the design
+  check. The JSON output lists those pairs under `gate.exploratory`.
+- A comparison outside the declared family is reported before Holm only: `decide(..., declared=False)` gives
+  `after_holm="not applied"`, `p_holm=None` and the code `outside_family`, and the command line uses it for every pair
+  not named with `--family` (a single pair alone is still a family of one). Before, such a pair was labelled "resolved
+  after Holm".
+- Two models that do not differ on any test case give a difference and an error of 0 and p = 1, also when their seeds
+  come in another order. Before, `p_value` and `decide` raised `ZeroDivisionError` for the whole family, or tested a
+  ratio of rounding errors. Without a standard error `mde` is `None`, and so are `mde_primary` and
+  `ratio_cluster_iid` of `report`.
+- The DeLong variance needs two cases of each class, and fewer is an error. Before, `se_iid` was NaN.
+
 ## 2.6.0
 
 No number of 2.5.1 changes.
