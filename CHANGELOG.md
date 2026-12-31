@@ -1,8 +1,19 @@
 # Changelog
 
-## Unreleased
+## 2.6.1
 
-No number changes for complete data and models that differ. Five defects fixed:
+No number of 2.6.0 changes for complete data and models that differ.
+
+- `Scenario` gains `tau_margin`, a cluster effect that widens the margin between the classes for one scorer and
+  narrows it for the other, and `skew`, its skewness. `calibrate_design(..., skewed=True)` and
+  `default_scenarios(skewed=True)` add a scenario with them. Until now every simulated effect was normal, so the check
+  could not show the undercoverage of CR2 when a few clusters carry much of the difference. Off by default; choose
+  the strength from a plausible cluster/iid ratio, because at the default one the loss of coverage is small.
+- `docs/protocol.md`: item 3 says where the base rates and the dependence must come from, that 0.93 is a chosen
+  tolerance, and what to do within two standard errors of it, as in the paper. The pre-analysis plan template it links
+  to, `docs/pre_analysis_plan_template.md`, was missing.
+
+Five defects fixed:
 
 - Missing cluster or stratum labels (NaN, NaT, `None`, `pandas.NA`, empty cells of a table) are an error. Before, all
   of them formed one more cluster, without a warning, and the interval was wrong.

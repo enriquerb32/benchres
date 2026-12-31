@@ -1,5 +1,6 @@
 graft tests
 graft examples
 include docs/protocol.md
+include docs/pre_analysis_plan_template.md
 include CHANGELOG.md
 global-exclude __pycache__ *.py[cod]
